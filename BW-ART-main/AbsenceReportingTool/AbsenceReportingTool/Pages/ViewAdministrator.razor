@@ -1,0 +1,2303 @@
+﻿@page "/absadmin"
+@* Provides ICT administrators with absence, overtime, flex, and employee-management views. *@
+@attribute [Authorize(Roles = "ICTAdmin")]
+
+@using Microsoft.Identity.Web
+@using Microsoft.Graph
+@using System.Xml
+@using AbsenceReportingTool.Data.Models
+@using Azure.Identity;
+@using System.Web
+@using System.Text.RegularExpressions;
+@using System.Globalization
+
+@inject AbsenceReportingTool.Data.AccessService.SQLService sqlSer
+@inject AbsenceReportingTool.Data.AccessService.IMailService mailSer
+@inject Microsoft.Graph.GraphServiceClient GraphServiceClient
+@inject MicrosoftIdentityConsentAndConditionalAccessHandler ConsentHandler
+@inject Microsoft.Extensions.Configuration.IConfiguration config
+@inject NavigationManager _navigationManager
+
+<AuthorizeView Roles="ICTAdmin" Context="top">
+    <Authorized>
+
+        @if (user == null)
+        {
+            <p><em>Loading...</em></p>
+        }
+        else
+        {
+            <h1 class="noPrint">@user.DisplayName (@user.EmployeeId)</h1>
+            @if (user.JobTitle == "Programmer Specialist")
+            {
+                <InputSelect id="mobileID" class="form-select form-control noPrint" style="max-width:300px;" Value="@fakeDep" ValueExpression="@( () => fakeDep )" ValueChanged="@( (string value) => FakeDepartment(value) )">
+                    @if (fakeDep == null)
+                    {
+                        <option value="null">"Fake Department..."</option>
+                    }
+                    @foreach (var d in allDeps)
+                    {
+                        <option value="@d.DName$$@d.DGID">@d.DName</option>
+                    }
+                </InputSelect>
+            }
+
+            <table id="NavTable" class="noPrint" style="border:none;">
+                <tr>
+                    <td><div class="NavRow @(BDDisplay? "NavShow":"")" @onclick=@(() => NavClick(1))>Bank Days</div></td>
+                    @if (myDep.DName.Contains("ICT"))
+                    {
+                        <td><div class="NavRow @(EASDisplay? "NavShow":"")" @onclick=@(() => NavClick(6))>Report Absence For Employee</div></td>
+                    }
+                    <td><div class="NavRow @(ARPDisplay? "NavShow":"")" @onclick=@(() => NavClick(2))>Absence Require Permission(@ARP)</div></td>
+                    <AuthorizeView Roles="OvertimeAdmin" Context="nav">
+                        <Authorized>
+                            <td><div class="NavRow @(OTRPDisplay? "NavShow":"")" @onclick=@(() => NavClick(7))>Overtime Require Permission(@OTRP)</div></td>
+                            <td><div class="NavRow @(FRPDisplay? "NavShow":"")" @onclick=@(() => NavClick(11))>Flex Require Permission(@FRP)</div></td>
+                        </Authorized>
+                    </AuthorizeView>
+                    <td><div class="NavRow @(CRPDisplay? "NavShow":"")" @onclick=@(() => NavClick(3))>Cancelation Require Permission(@CRP)</div></td>
+                    <td><div class="NavRow @(MRPDisplay? "NavShow":"")" @onclick=@(() => NavClick(4))>Modification Require Permission(@MRP)</div></td>
+                    <td><div class="NavRow @(ADRDisplay? "NavShow":"")" @onclick=@(() => NavClick(5))>Absences in Date Range</div></td>
+                    <AuthorizeView Roles="OvertimeAdmin" Context="nav2">
+                        <Authorized>
+                            <td><div class="NavRow @(OTDRDisplay? "NavShow":"")" @onclick=@(() => NavClick(8))>Overtime/Payout in Date Range</div></td>
+                            <td><div class="NavRow @(OTBDisplay? "NavShow":"")" @onclick=@(() => NavClick(9))>Overtime Balance Submission</div></td>
+                        </Authorized>
+                    </AuthorizeView>
+                    <td><div class="NavRow @(AARDisplay? "NavShow":"")" @onclick=@(() => NavClick(10))>ART Absence Report</div></td>
+                </tr>
+            </table>
+            <style>
+                #NavTable {
+                    display: table;
+                }
+                #NavTable td {
+                    display: inline-grid;
+                    text-align: left;
+                    border: none;
+                    padding: 5px;
+                }
+                
+                #NavTable div {
+                    background-image: linear-gradient(#017ABD, #0D58A5);
+                    border-radius: 20px 20px 0px 0px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    padding-left: 13px;
+                    padding-right: 13px;
+                    color: white;
+                    cursor: pointer;
+                }
+
+                .NavShow {
+                    background-image: linear-gradient(#0ea8fe, #298aee) !important;
+                    border-bottom: 5px solid #0D58A5;
+                    padding-bottom: 0px !important;
+                }
+            </style>
+            <style>
+                @@media print {
+                    .noPrint {
+                        display: none;
+                    }
+                }
+            </style>
+
+            @if (BDDisplay)
+            {
+                @if (myUsers.Count > 0)
+                {
+                    <h1>Employee Bank Days</h1>
+                    <InputSelect class="form-select" style="max-width:200px;" Value="@selectU" ValueExpression="@( () => selectU )" ValueChanged="@( (string value) => ChangeSel(value) )">
+                        @if (selectU == null)
+                        {
+                            <option value="null">"Select Employee..."</option>
+                        }
+                        @foreach (var u in myUsers)
+                        {
+                            if (user.JobTitle != "Manager of ICT Services/CIO" && u.JobTitle == "Manager of ICT Services/CIO")
+                            {
+
+                            }
+                            else
+                            {
+                                <option value="@u.EmployeeId">@u.DisplayName</option>
+                            }
+                        }
+                    </InputSelect>
+                }
+                @if (selectU != null)
+                {
+                    <table>
+                        <tr>
+                            <td> EMPLOYEE_ID </td>
+                            <td> Absence Account </td>
+                            <td> Allocated </td>
+                            <td> Posted </td>
+                            <td> Available </td>
+                            <td> Description </td>
+                        </tr>
+                        @foreach (var b in BBM)
+                        {
+                            if (b.BBEmpID.ToString() == selectU)
+                            {
+                                if (b.BBAlloc > 0)
+                                {
+                                    <tr>
+                                        <td>@b.BBEmpID</td>
+                                        <td>@b.BBAbsAccount</td>
+                                        <td>@b.BBAlloc</td>
+                                        <td>@b.BBPosted</td>
+                                        <td>@b.BBAvail</td>
+                                        <td>@b.BBDescription</td>
+                                    </tr>
+                                }
+                            }
+                        }
+                    </table>
+
+                    if (allCVACX.Count > 0)
+                    {
+                        <table style="border: 1px solid black;border-collapse: collapse;">
+                            <tr>
+                                <th style="border: 1px solid black;border-collapse: collapse;">
+                                    Employee ID
+                                </th>
+                                <th style="border: 1px solid black;border-collapse: collapse;">
+                                    Employee Name
+                                </th>
+                                <th style="border: 1px solid black;border-collapse: collapse;">
+                                    YTD Allocated
+                                </th>
+                                <th style="border: 1px solid black;border-collapse: collapse;">
+                                    YTD Used
+                                </th>
+                                <th style="border: 1px solid black;border-collapse: collapse;">
+                                    Available
+                                </th>
+                                <th style="border: 1px solid black;border-collapse: collapse;">
+                                    VACX Amount
+                                </th>
+                            </tr>
+                            <tr>
+                                <td style="border: 1px solid black;border-collapse: collapse;">
+                                    @allCVACX[0].EmployeeID
+                                </td>
+                                <td style="border: 1px solid black;border-collapse: collapse;">
+                                    @allCVACX[0].EmpName
+                                </td>
+                                <td style="border: 1px solid black;border-collapse: collapse;">
+                                    @allCVACX[0].Alloc
+                                </td>
+                                <td style="border: 1px solid black;border-collapse: collapse;">
+                                    @allCVACX[0].Used
+                                </td>
+                                <td style="border: 1px solid black;border-collapse: collapse;">
+                                    @allCVACX[0].Avail
+                                </td>
+                                <td style="border: 1px solid black;border-collapse: collapse;">
+                                    @allCVACX[0].VACXAmount
+                                </td>
+                            </tr>
+                        </table>
+                    }
+                    <AuthorizeView Roles="OvertimeAdmin" Context="Top2">
+                        <Authorized>
+                            @if ((selOT != null && selOT.Count != 0) || (selFX != null && selFX.Count != 0))
+                            {
+                                <div class="col-6 p-0">
+                                    <div class="card">
+                                        <div class="card-body pb-0">
+                                            <div class="row mb-1">
+                                                <div class="col" style="text-align: center;">
+                                                    Approved OT and Flex Banks
+                                                </div>
+                                            </div>
+                                            <div class="row mb-1">
+                                                <div class="col">
+                                                    @{
+                                                        <div id="colTop" />
+                                                        int i = 0;
+                                                        foreach (bool b in DisplaySort)
+                                                        {
+                                                            int myI = i;
+                                                            DateTime RangeStart = new DateTime(schoolYear - i, 9, 1);
+                                                            List<Overtime> currentOT = new List<Overtime>();
+                                                            List<Absence> currentLTMO = new List<Absence>();
+                                                            if (selOT != null && selOT.Count != 0)
+                                                            {
+                                                                currentOT = selOT.Where(ot => ot.OTDate >= RangeStart && ot.OTDate < RangeStart.AddYears(1) && ot.Status == "Approved").ToList();
+                                                                currentLTMO = selLTMO.Where(ab => ab.startD >= RangeStart && ab.startD < RangeStart.AddYears(1)).ToList();
+                                                            }
+                                                            List<Flex> currentFX = new List<Flex>();
+                                                            List<Absence> currentFXAbs = new List<Absence>();
+                                                            if (selFX != null && selFX.Count != 0)
+                                                            {
+                                                                currentFX = selFX.Where(fx => fx.CreateDate >= RangeStart && fx.CreateDate < RangeStart.AddYears(1) && fx.Status == "Approved").ToList();
+                                                                currentFXAbs = selFxAb.Where(ab => ab.startD >= RangeStart && ab.startD < RangeStart.AddYears(1)).ToList();
+                                                            } 
+
+                                                            float sTime = (float)currentOT.Where(a => a.OTType == "Submission").Sum(r => r.OTHours);
+                                                            float otss = (float)currentOT.Where(a => a.OTType == "Submission").Where(b => b.OTSunStat).Sum(r => r.OTHours);
+                                                            float otn = (float)currentOT.Where(a => a.OTType == "Submission").Where(b => !b.OTSunStat).Sum(r => r.OTHours);
+                                                            float otc = (float) (2.0*otss + 1.5*otn);
+                                                            float otp = (float)currentOT.Where(a => a.OTType == "Payout").Sum(r => r.OTHours);
+                                                            float otbu = (float)currentOT.Where(a => (a.OTType == "Balance" && a.UpDown == "Up")).Sum(r => r.OTHours);
+                                                            float otbd = (float)currentOT.Where(a => (a.OTType == "Balance" && a.UpDown == "Down")).Sum(r => r.OTHours);
+                                                            float otltmo = (float)currentLTMO.Where(a => (a.Status == "Approved" || a.Status == "Modification Approved")).Sum(r => r.LTMOHours);
+                                                            float otavail = otc - otp - otltmo + otbu - otbd;
+
+                                                            float flexHrs = currentFX.Sum(e => e.FlexHours);
+                                                            float flexAbsHrs = currentFXAbs.Where(a => (a.Status == "Approved" || a.Status == "Modification Approved")).Sum(e => e.FHours);
+                                                            float FlexAvail = flexHrs - flexAbsHrs;
+
+                                                            if (i == 0)
+                                                            {
+                                                                OTAvail = otavail;
+                                                            }
+                                                            @if ((currentOT != null && currentOT.Count != 0) || (currentFX != null && currentFX.Count != 0))
+                                                            {
+                                                                <button class="btn btn-primary" style="cursor: pointer; width:100%;" @onclick=@(() => TogDisSort(myI))>[@(DisplaySort[i] ? "-" : "+")]  @(schoolYear - i) / @(schoolYear - i + 1)</button>
+                                                            }
+                                                            <br />
+                                                            if (DisplaySort[myI])
+                                                            {
+                                                                <div class="row py-2">
+                                                                    <div class="col p-0">
+                                                                        <div class="card">
+                                                                            <div class="card-body pb-0">
+                                                                                <div class="row mb-1">
+                                                                                    <div class="col" style="text-align: center;">
+                                                                                        <h3>Approved OT, Payouts, and LTMO Hours</h3>
+                                                                                    </div>
+                                                                                </div>
+                                                                                <div class="row mb-1">
+                                                                                    <div class="col">
+                                                                                        <table class="table">
+                                                                                            <tr>
+                                                                                                <th style="text-align:center;">
+                                                                                                    Straight Time
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    OT 1.5
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    OT 2.0
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    Calculated OT
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    OT Payout
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    LTMO Time Used
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    Balance Up
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    Balance Down
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    OT Hrs Available
+                                                                                                </th>
+                                                                                            </tr>
+                                                                                            <tr>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @sTime
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @otn
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @otss
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @otc
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @otp
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @otltmo
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @otbu
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @otbd
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @otavail
+                                                                                                </td>
+                                                                                            </tr>
+                                                                                        </table>
+                                                                                    </div>
+                                                                                </div>
+                                                                            </div>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+
+                                                                <div class="row py-2">
+                                                                    <div class="col p-0">
+                                                                        <div class="card">
+                                                                            <div class="card-body pb-0">
+                                                                                <div class="row mb-1">
+                                                                                    <div class="col" style="text-align: center;">
+                                                                                        <h3>Approved Flex Hours</h3>
+                                                                                    </div>
+                                                                                </div>
+                                                                                <div class="row mb-1">
+                                                                                    <div class="col">
+                                                                                        <table class="table">
+                                                                                            <tr>
+                                                                                                <th style="text-align:center;">
+                                                                                                    Flex Hours
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    Flex Absence Hours
+                                                                                                </th>
+                                                                                                <th style="text-align:center;">
+                                                                                                    Flex Hours Available
+                                                                                                </th>
+                                                                                            </tr>
+                                                                                            <tr>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @flexHrs
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @flexAbsHrs
+                                                                                                </td>
+                                                                                                <td style="text-align:center;">
+                                                                                                    @FlexAvail
+                                                                                                </td>
+                                                                                            </tr>
+                                                                                        </table>
+                                                                                    </div>
+                                                                                </div>
+                                                                            </div>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            }
+                                                            i++;
+                                                        }
+                                                    }
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="col-6 p-0">
+                                    <div class="card">
+                                        <div class="card-body pb-0">
+                                            <div class="row mb-1">
+                                                <div class="col" style="text-align: center;">
+                                                    Approved OT, Payouts, and LTMO
+                                                </div>
+                                            </div>
+                                            
+                                            <div class="row mb-1">
+                                                <div class="col">
+                                                    <table class="table">
+                                                        <tr>
+                                                            <th style="text-align:center;">
+                                                                Straight Time
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                OT 1.5
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                OT 2.0
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Calculated OT
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                OT Payout
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                LTMO Time used
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Balance Up
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Balance Down
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                OT Hrs Available
+                                                            </th>
+                                                        </tr>
+                                                        <tr>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                        </tr>
+                                                    </table>
+                                                </div>
+                                            </div>
+                                            <br />
+                                        </div>
+                                    </div>
+                                    <div class="card">
+                                        <div class="card-body pb-0">
+                                            <div class="row mb-1">
+                                                <div class="col" style="text-align: center;">
+                                                    <h3>Approved Flex Hours</h3>
+                                                </div>
+                                            </div>
+                                            <div class="row mb-1">
+                                                <div class="col">
+                                                    <table class="table">
+                                                        <tr>
+                                                            <th style="text-align:center;">
+                                                                Flex Hours
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Flex Absence Hours
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Flex Hours Available
+                                                            </th>
+                                                        </tr>
+                                                        <tr>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                0
+                                                            </td>
+                                                        </tr>
+                                                    </table>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </Authorized>
+                    </AuthorizeView>
+                }
+                <br />
+            }
+
+            <style>
+                table, th, td {
+                border: 1px solid black;
+                border-collapse: collapse;
+                background-color: white;
+                }
+            </style>
+
+            @if (EASDisplay)
+            {
+                <div class="col-auto col-4-md" style="max-width: 500px;">
+                    <div style="width: 90%; margin-left:auto; margin-right:auto;">
+                        <div class="row">
+                            <div class="col">
+                                <h1>Absence Submission</h1>
+                                <label class="form-label">Employee</label>
+                                <InputSelect class="form-select" style="max-width:300px;" Value="@sID" ValueExpression="@(() => sID)" ValueChanged="@((string value) => changeSelectedsID(value))">
+                                    @if (sEmployee == null)
+                                    {
+                                        <option value="null">"Select Employee..."</option>
+                                    }
+                                    @foreach (var u in myUsers)
+                                    {
+                                        if (user.JobTitle != "Manager of ICT Services/CIO" && u.JobTitle == "Manager of ICT Services/CIO")
+                                        {
+
+                                        }
+                                        else
+                                        {
+                                            <option value="@u.EmployeeId">@u.DisplayName</option>
+                                        }
+                                    }
+                                    @foreach (var u in myUsersR)
+                                    {
+                                        <option value="@u.EmployeeId">@u.DisplayName (Inactive)</option>
+                                    }
+                                </InputSelect>
+                            </div>
+                        </div>
+                    </div>
+                    @if(sEmployee != null)
+                    {
+                        <AbsSubForm formMode="supervisor" myUsers="@myUsers" myUsersR="@myUsersR" subEmployee="@sEmployee" />
+                    }
+                </div>
+                <br/>
+            }
+
+            @if (ARPDisplay)
+            {
+                <h1>Absence Require Permission</h1>
+                <button class="btn btn-primary" style="margin-bottom: 8px;" @onclick=@(() => SubmitAbsApp())>Submit Selected</button>
+                <button class="btn btn-primary" style="margin-bottom: 8px;" @onclick=@(() => ClearAbsApp())>Clear Selected</button>
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th scope="col">Absence ID</th>
+                            <th scope="col">Department</th>
+                            <th scope="col">Employee ID</th>
+                            <th scope="col">Employee Name</th>
+                            <th scope="col">Absence Code</th>
+                            <th scope="col">
+                                Absence Reason
+                            </th>
+                            <th scope="col">
+                                Partial Type
+                            </th>
+                            <th scope="col">
+                                Start Date
+                            </th>
+                            <th scope="col">
+                                End Date
+                            </th>
+                            <th scope="col">
+                                Shift Start
+                            </th>
+                            <th scope="col">
+                                Abs Start Time
+                            </th>
+                            <th scope="col">
+                                Abs End Time
+                            </th>
+                            <th scope="col">
+                                Status
+                            </th>
+                            <th scope="col">Approve/Deny</th>
+                        </tr>
+                    </thead>
+                    @foreach (var ab in allAbs)
+                    {
+                        //if(ab.SupervisorID == user.EmployeeId)//Only Display absences for specific supervisor
+                        if ((myDep.DName == ab.Department || (myDep.DName.Contains("Plant") && ab.Department.Contains("Plant") && myUsers.Any(i => i.EmployeeId == ab.EmployeeID))))//All supervisors see all Absence Approvals
+                        {
+                            if (ab.Status == "Requires Approval")
+                            {
+                                <tr>
+                                    <td scope="row">@ab.AbsenceID</td>
+                                    <td>@ab.Department</td>
+                                    <td>@ab.EmployeeID</td>
+                                    <td>@ab.EmpName</td>
+                                    <td>@ab.AbsCode</td>
+                                    <td style="width: 200px;">@ab.Reason</td>
+                                    <td>@ab.partTypeV</td>
+                                    @if (true)
+                                    {
+                                        <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@DisplayTime(ab.shiftStart)</td>
+                                        <td>@DisplayTime(ab.arrivalT)</td>
+                                        <td>@DisplayTime(ab.departT)</td>
+                                    }
+                                    else
+                                    {
+                                        <td></td>
+                                        <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                        <td></td>
+                                        <td></td>
+                                        <td></td>
+                                    }
+                                    <td>@ab.Status</td>
+                                    @if (AppListContains(ab.AbsenceID) == 1)
+                                    {
+                                        <td><span class="badge goodRow">Approval Selected</span></td>
+                                    }
+                                    else if (AppListContains(ab.AbsenceID) == 2)
+                                    {
+                                        <td><span class="badge badRow">Deny Selected</span></td>
+                                    }
+                                    else
+                                    {
+                                        <td><div><InputText placeholder="@(string.IsNullOrEmpty(ab.denReason) ? "Approve/Deny Reason" : ab.denReason)" @bind-Value="ab.denReason"></InputText></div><button class="bi bi-check btn goodRow" style="margin-right: 8px;" @onclick=@(() => UpdateAbsApp(ab, ab.AbsenceID, true, ab.EmployeeMail, ab.denReason))></button><button class="bi bi-x btn badRow" @onclick=@(() => UpdateAbsApp(ab, ab.AbsenceID, false, ab.EmployeeMail, ab.denReason))></button></td>
+                                    }
+                                    <style>
+                                        .goodRow {
+                                            background-color: #a5d6a7 !important;
+                                            color: black;
+                                        }
+
+                                        .midRow {
+                                            background-color: #fff59d !important;
+                                            color: black;
+                                        }
+
+                                        .badRow {
+                                            background-color: #ef9a9a !important;
+                                            color: black;
+                                        }
+                                    </style>
+                                </tr>
+                            }
+                        }
+                    }
+
+                </table>
+                <br />
+                <style>
+                    .goodRow {
+                        background-color: #a5d6a7  !important;
+                        color: black;
+                    }
+
+                    .midRow {
+                        background-color: #fff59d  !important;
+                        color: black;
+                    }
+
+                    .badRow {
+                        background-color: #ef9a9a !important;
+                        color: black;
+                    }                    
+                </style>
+            }
+
+            @if (CRPDisplay)
+            {
+                <h1>Require Cancel Permission</h1>
+                <table>
+                    <thead>
+                    <td>Absence ID</td>
+                    <td>Department</td>
+                    <td>Employee ID</td>
+                    <td>Employee Name</td>
+                    <td>Absence Code</td>
+                    <td>
+                        Absence Reason
+                    </td>
+                    <td>
+                        Partial Type
+                    </td>
+                    <td>
+                        Start Date
+                    </td>
+                    <td>
+                        End Date
+                    </td>
+                    <td>
+                        Shift Start
+                    </td>
+                    <td>
+                        Abs Start Time
+                    </td>
+                    <td>
+                        Abs End Time
+                    </td>
+                    <td>
+                        Status
+                    </td>
+                    <td>
+                        Cancel Reason
+                    </td>
+                    <td>Approve/Deny</td>
+
+                    </thead>
+                    @foreach (var ab in allAbs)
+                    {
+                        //if(ab.SupervisorID == user.EmployeeId)//Only Display absences for specific supervisor
+                        if (myDep.DName == ab.Department || (myDep.DName.Contains("Plant") && ab.Department.Contains("Plant")))//All supervisors see all Absence Approvals
+                        {
+                            if (ab.Status == "Cancel Requires Approval")
+                            {
+                                <tr>
+                                    <td>@ab.AbsenceID</td>
+                                    <td>@ab.Department</td>
+                                    <td>@ab.EmployeeID</td>
+                                    <td>@ab.EmpName</td>
+                                    <td>@ab.AbsCode</td>
+                                    <td style="width: 200px;">@ab.Reason</td>
+                                    <td>@ab.partTypeV</td>
+                                    @if (true)
+                                    {
+                                        <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@DisplayTime(ab.shiftStart)</td>
+                                        <td>@DisplayTime(ab.arrivalT)</td>
+                                        <td>@DisplayTime(ab.departT)</td>
+                                    }
+                                    else
+                                    {
+                                        <td></td>
+                                        <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                        <td></td>
+                                        <td></td>
+                                        <td></td>
+                                    }
+                                    <td>@ab.Status</td>
+                                    <td>@ab.canReason</td>
+                                    <td><button class="bi bi-check" @onclick=@(() => CanApp(ab, ab.AbsenceID, true, ab.EmployeeMail))></button><button class="bi bi-x" @onclick=@(() => CanApp(ab, ab.AbsenceID, false, ab.EmployeeMail))></button></td>
+                                </tr>
+                            }
+                        }
+                    }
+
+                </table>
+                <br />
+            }
+
+            @if (MRPDisplay)
+            {
+                <h1>Require Modification Permission</h1>
+                <table>
+                    <thead>
+                    <td>Absence ID</td>
+                    <td>Department</td>
+                    <td>Employee ID</td>
+                    <td>Employee Name</td>
+                    <td>Absence Code</td>
+                    <td>
+                        Absence Reason
+                    </td>
+                    <td>
+                        Partial Type
+                    </td>
+                    <td>
+                        Start Date
+                    </td>
+                    <td>
+                        End Date
+                    </td>
+                    <td>
+                        Shift Start
+                    </td>
+                    <td>
+                        Abs Start Time
+                    </td>
+                    <td>
+                        Abs End Time
+                    </td>
+                    <td>
+                        Status
+                    </td>
+                    <td>Approve/Deny</td>
+
+                    </thead>
+                    @foreach (var ab in allAbs)
+                    {
+                        //if(ab.SupervisorID == user.EmployeeId)//Only Display absences for specific supervisor
+                        if (myDep.DName == ab.Department || (myDep.DName.Contains("Plant") && ab.Department.Contains("Plant") && myUsers.Any(i => i.EmployeeId == ab.EmployeeID)))//All supervisors see all Absence Approvals
+                        {
+                            if (ab.Status == "Modified Requires Approval")
+                            {
+                                <tr>
+                                    <td>@ab.AbsenceID</td>
+                                    <td>@ab.Department</td>
+                                    <td>@ab.EmployeeID</td>
+                                    <td>@ab.EmpName</td>
+                                    <td>@ab.AbsCode</td>
+                                    <td style="width: 200px;">@ab.Reason</td>
+                                    <td>@ab.partTypeV</td>
+                                    @if (true)
+                                    {
+                                        <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@DisplayTime(ab.shiftStart)</td>
+                                        <td>@DisplayTime(ab.arrivalT)</td>
+                                        <td>@DisplayTime(ab.departT)</td>
+                                    }
+                                    else
+                                    {
+                                        <td></td>
+                                        <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                        <td></td>
+                                        <td></td>
+                                        <td></td>
+                                    }
+                                    <td>@ab.Status</td>
+                                    <td><button class="bi bi-check" @onclick=@(() => ModApp(ab, ab.AbsenceID, true, ab.EmployeeMail))></button><button class="bi bi-x" @onclick=@(() => ModApp(ab, ab.AbsenceID, false, ab.EmployeeMail))></button></td>
+                                </tr>
+                            }
+                        }
+                    }
+
+                </table>
+                <br />
+            }
+            @if (OTRPDisplay)
+            {
+                <h1>Overtime Requires Permission</h1>
+                <button class="btn btn-primary" style="margin-bottom: 8px;" @onclick=@(() => SubmitOTsApp())>Submit Selected</button>
+                <button class="btn btn-primary" style="margin-bottom: 8px;" @onclick=@(() => ClearOTsApp())>Clear Selected</button>
+                <table>
+                    <thead>
+                        <td>OT_ID</td>
+                        <td>Employee ID</td>
+                        <td>Employee Name</td>
+                        <td>OT_Type</td>
+                        <td>OT_Date</td>
+                        <td>Work Start</td>
+                        <td>Work End</td>
+                        <td>OT_Hours</td>
+                        <td>OT_Description</td>
+                        <td>OT_Sun/Stat</td>
+                        <td>OT_Status</td>
+                        <td>Approve/Deny</td>
+                    </thead>
+                    @foreach(Overtime ot in allOT)
+                    {
+                        if(ot.Status == "Submitted")
+                        {
+                            <tr>
+                                <td>@ot.OTID</td>
+                                <td>@ot.EmployeeID</td>
+                                <td>@ot.EmpName</td>
+                                <td>@ot.OTType</td>
+                                <td>@ot.OTDate.ToString("yyyy-MMM-dd")</td>
+                                <td>@ot.OTstartT</td>
+                                <td>@ot.OTendT</td>
+                                <td>@ot.OTHours</td>
+                                <td>@ot.OTDescription</td>
+                                <td>@ot.OTSunStat</td>
+                                <td>@ot.Status</td>
+                                @if (AppOTListContains(ot.OTID.ToString()) == 1)
+                                {
+                                    <td><span class="badge goodRow">Approval Selected</span></td>
+                                }
+                                else if (AppOTListContains(ot.OTID.ToString()) == 2)
+                                {
+                                    <td><span class="badge badRow">Deny Selected</span></td>
+                                }
+                                else
+                                {
+                                    <td><button class="bi bi-check btn goodRow" style="margin-right: 8px;" @onclick=@(() => UpdateOTsApp(ot, ot.OTID.ToString(), true, ot.EmployeeMail))></button><button class="bi bi-x btn badRow" @onclick=@(() => UpdateOTsApp(ot, ot.OTID.ToString(), false, ot.EmployeeMail))></button></td>
+                                }
+                                <style>
+                                    .goodRow {
+                                        background-color: #a5d6a7 !important;
+                                        color: black;
+                                    }
+
+                                    .midRow {
+                                        background-color: #fff59d !important;
+                                        color: black;
+                                    }
+
+                                    .badRow {
+                                        background-color: #ef9a9a !important;
+                                        color: black;
+                                    }
+                                </style>
+                            </tr>
+                        }
+                    }
+                </table>
+                <br />
+            }
+            @if (FRPDisplay)
+            {
+                <h1>Flex Requires Permission</h1>
+                <button class="btn btn-primary" style="margin-bottom: 8px;" @onclick=@(() => SubmitFXsApp())>Submit Selected</button>
+                <button class="btn btn-primary" style="margin-bottom: 8px;" @onclick=@(() => ClearFXsApp())>Clear Selected</button>
+                <table>
+                    <thead>
+                    <td>FX_ID</td>
+                    <td>Employee ID</td>
+                    <td>Employee Name</td>
+                    <td>Creation_Date</td>
+                    <td>Flex Hours</td>
+                    <td>Flex_Description</td>
+                    <td>Status</td>
+                    <td>Approve/Deny</td>
+                    </thead>
+                    @foreach (Flex fx in allFLEX)
+                    {
+                        if (fx.Status == "Requires Approval")
+                        {
+                            <tr>
+                                <td>@fx.FXID</td>
+                                <td>@fx.EmployeeID</td>
+                                <td>@fx.EmpName</td>
+                                <td>@fx.CreateDate.ToString("yyyy-MMM-dd")</td>
+                                <td>@fx.FlexHours</td>
+                                <td>@((MarkupString)Regex.Replace(HttpUtility.HtmlEncode(fx.Description), "\n", "<br />"))</td>
+                                <td>@fx.Status</td>
+                                @if (AppFXListContains(fx.FXID.ToString()) == 1)
+                                {
+                                    <td><span class="badge goodRow">Approval Selected</span></td>
+                                }
+                                else if (AppFXListContains(fx.FXID.ToString()) == 2)
+                                {
+                                    <td><span class="badge badRow">Deny Selected</span></td>
+                                }
+                                else
+                                {
+                                    <td><div><InputText placeholder="@(string.IsNullOrEmpty(fx.denReason) ? "Deny Reason" : fx.denReason)" @bind-Value="fx.denReason"></InputText></div><button class="bi bi-check btn goodRow" style="margin-right: 8px;" @onclick=@(() => UpdateFXsApp(fx, fx.FXID.ToString(), true, fx.EmployeeMail))></button><button class="bi bi-x btn badRow" @onclick=@(() => UpdateFXsApp(fx, fx.FXID.ToString(), false, fx.EmployeeMail))></button></td>
+                                }
+                                <style>
+                                    .goodRow {
+                                        background-color: #a5d6a7 !important;
+                                        color: black;
+                                    }
+
+                                    .midRow {
+                                        background-color: #fff59d !important;
+                                        color: black;
+                                    }
+
+                                    .badRow {
+                                        background-color: #ef9a9a !important;
+                                        color: black;
+                                    }
+                                </style>
+                            </tr>
+                        }
+                    }
+                </table>
+                <br />
+            }
+            @if(OTDRDisplay)
+            {
+                <h1>Overtime in Date Range</h1>
+
+                <table>
+                    <tr>
+                        <td>
+                            <label>Start:</label><InputDate @bind-Value="startDOT"></InputDate><br />
+                            <label>End: </label><InputDate @bind-Value="endDOT"></InputDate><br />
+                        </td>
+                        <td>
+                            <label style="width: 125px;">Employee Name: </label><input type="text" @bind="empName" @bind:event="oninput"></input><br />
+                        </td>
+                    </tr>
+                </table>
+                <br />
+
+                <table>
+                    <thead>
+                        <td>OT_ID</td>
+                        <td>Employee ID</td>
+                        <td>Employee Name</td>
+                        <td>OT_Type</td>
+                        <td>OT_Date</td>
+                        <td>Work Start</td>
+                        <td>Work End</td>
+                        <td>OT_Hours</td>
+                        <td>OT_Description</td>
+                        <td>OT_Sun/Stat</td>
+                        <td>OT_Status</td>
+                    </thead>
+
+                    @foreach (var ot in allOT)
+                    {
+                        if ((ot.OTDate.Date >= startDOT.Date && ot.OTDate.Date <= endDOT.Date))
+                        {
+                            if ((empName == "" || ot.EmpName.ToLower().Contains(empName.ToLower())))
+                            {
+                                <tr>
+                                    <td>@ot.OTID</td>
+                                    <td>@ot.EmployeeID</td>
+                                    <td>@ot.EmpName</td>
+                                    <td>@ot.OTType</td>
+                                    <td>@ot.OTDate.ToString("yyyy-MMM-dd")</td>
+                                    <td>@ot.OTstartT</td>
+                                    <td>@ot.OTendT</td>
+                                    <td>@ot.OTHours</td>
+                                    <td>@ot.OTDescription</td>
+                                    <td>@ot.OTSunStat</td>
+                                    <td>@ot.Status</td>
+                                </tr>
+                            }
+                        }
+                    }
+                </table>
+                <br />
+            }
+
+            @if (OTBDisplay)
+            {
+                <div class="col-md-auto col-lg-5 col-xl-3 ps-0">
+                    <EditForm Model="@myOTSub" OnValidSubmit="@OnSubmitOT">
+                        <DataAnnotationsValidator />
+                        <div class="card">
+                            <div class="card-body">
+                                <div class="row mb-1">
+                                    <div class="col">
+                                        <h2 class="card-title">Submit Overtime Balance</h2>
+                                    </div>
+                                </div>
+
+                                <div class="row">
+                                    <div class="col">
+                                        <label class="form-label">Employee</label>
+                                        <InputSelect class="form-select" style="max-width:300px;" Value="@subEmpID" ValueExpression="@( () => subEmpID )" ValueChanged="@( (string value) => changeSelectedEmp(value) )">
+                                            @if (selectU == null)
+                                            {
+                                                <option value="null">"Select Employee..."</option>
+                                            }
+                                            @foreach (var u in myUsers)
+                                            {
+                                                if (user.JobTitle != "Manager of ICT Services/CIO" && u.JobTitle == "Manager of ICT Services/CIO")
+                                                {
+
+                                                }
+                                                else
+                                                {
+                                                    <option value="@u.EmployeeId">@u.DisplayName</option>
+                                                }
+                                            }
+                                            @foreach (var u in myUsersR)
+                                            {
+                                                <option value="@u.EmployeeId">@u.DisplayName (Inactive)</option>
+                                            }
+                                        </InputSelect>
+                                        <label class="form-label">Balance Up or Down</label>
+                                        <InputSelect class="form-select" style="max-width:300px;" @bind-Value="myOTSub.UpDown">
+                                            <option value="Up">Up</option>
+                                            <option value="Down">Down</option>
+                                        </InputSelect>
+                                        <div class="row mb-2">
+                                            <div class="col-auto">
+                                                <label class="form-label">Overtime Hours</label>
+                                                <InputNumber class="form-control" style="width:100px;" min="0" @bind-Value="myOTSub.OTHours"></InputNumber>
+                                                <ValidationMessage For="@(() => myOTSub.OTHours)" />
+                                            </div>
+                                        </div>
+                                        <div class="row mb-3">
+                                            <div class="col">
+                                                <label class="form-label">Balance Description</label>
+                                                <InputTextArea class="form-control" @bind-Value="myOTSub.OTDescription"></InputTextArea>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                   
+
+                                <div class="row mb-2">
+                                    <div class="col">
+                                        <button type="submit" class="btn btn-primary">Submit</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </EditForm>
+                </div>
+            }
+
+            if (AARDisplay)
+            {
+                <CalendarScheduler calUsers="myUsers"></CalendarScheduler>
+            }
+
+
+            @if (ADRDisplay)
+            {
+                <h1>Absences in Date Range</h1>
+
+                <table>
+                    <tr>
+                        <td>
+                            <label>Start:</label><InputDate @bind-Value="startD"></InputDate><br />
+                            <label>End: </label><InputDate @bind-Value="endD"></InputDate><br />
+                        </td>
+                        <td>
+                            <label style="width: 125px;">Employee Name: </label><input type="text" @bind="empName" @bind:event="oninput"></input><br />
+                            <label style="width: 125px;">Absence Code: </label><input type="text" @bind="sAbsCode" @bind:event="oninput"></input>
+                        </td>
+                    </tr>
+                </table>
+                <br />
+
+                <table>
+                    <thead>
+                    <td>Absence ID</td>
+                    <td>Department</td>
+                    <td>Employee ID</td>
+                    <td>Employee Name</td>
+                    <td>Absence Code</td>
+                    <td>
+                        Absence Reason
+                    </td>
+                    <td>
+                        Partial Type
+                    </td>
+                    <td>
+                        Start Date
+                    </td>
+                    <td>
+                        End Date
+                    </td>
+                    <td>
+                        Shift Start
+                    </td>
+                    <td>
+                        Abs Start Time
+                    </td>
+                    <td>
+                        Abs End Time
+                    </td>
+                    <td>
+                        Status
+                    </td>
+                    <td>
+                        SF V #
+                    </td>
+                    </thead>
+
+                    @foreach (var ab in allAbs)
+                    {
+                        if (((ab.startD.Date >= startD.Date && ab.startD.Date <= endD.Date) || (ab.endD.Date >= startD.Date && ab.endD.Date <= endD.Date) || (ab.pDate.Date >= startD.Date && ab.pDate.Date <= endD.Date)) || (ab.startD.Date < startD.Date && ab.endD.Date > endD.Date))
+                        {
+                            //if (ab.Status == "Submited" || ab.Status == "Approved")
+                            if (myDep.DName == ab.Department || (myDep.DName.Contains("Plant") && ab.Department.Contains("Plant") && myUsers.Any(i => i.EmployeeId == ab.EmployeeID)))
+                            {
+                                if ((empName == "" || ab.EmpName.ToLower().Contains(empName.ToLower())) && (sAbsCode == "" || ab.AbsCode.ToLower().Contains(sAbsCode.ToLower())))
+                                {
+                                    <tr>
+                                        <td>@ab.AbsenceID</td>
+                                        <td>@ab.Department</td>
+                                        <td>@ab.EmployeeID</td>
+                                        <td>@ab.EmpName</td>
+                                        <td>@ab.AbsCode</td>
+                                        <td style="width: 200px;">@ab.Reason</td>
+                                        <td>@ab.partTypeV</td>
+                                        @if (true)
+                                        {
+                                            <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                            <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                            <td>@DisplayTime(ab.shiftStart)</td>
+                                            <td>@DisplayTime(ab.arrivalT)</td>
+                                            <td>@DisplayTime(ab.departT)</td>
+                                        }
+                                        else
+                                        {
+                                            <td></td>
+                                            <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                            <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                            <td></td>
+                                            <td></td>
+                                            <td></td>
+                                        }
+                                        <td>@ab.Status</td>
+                                        <td>@ab.smartID</td>
+                                    </tr>
+                                }
+
+                            }
+                        }
+                    }
+                </table>
+                <br />
+            }
+
+        }
+        <style>
+            .tooltip-text {
+                visibility: hidden;
+                position: absolute;
+                z-index: 1;
+                width: 250px;
+                color: white;
+                background-color: #192733;
+                padding: 5px;
+            }
+
+            .hover-text:hover .tooltip-text {
+                visibility: visible;
+            }
+
+            .hover-text .tooltip-text::after {
+                content: "";
+                position: absolute;
+                top: 100%;
+                left: 50%;
+                margin-left: -5px;
+                border-width: 5px;
+                border-style: solid;
+                border-color: #192733 transparent transparent transparent;
+            }
+
+            .top {
+                top: -40px;
+                left: -10%;
+            }
+
+            .bottom {
+                top: 25px;
+                left: -50%;
+            }
+
+            .left {
+                top: -8px;
+                right: 120%;
+            }
+
+            .right {
+                top: -8px;
+                left: 120%;
+            }
+
+            .hover-text {
+                position: relative;
+                display: inline-block;
+                text-align: center;
+            }
+        </style>
+        
+        @code {
+
+            string empName = "";
+            string sAbsCode = "";
+            User sEmployee;
+        string sID;
+
+            User user;
+            UserDepartment myDep;
+            List<UserDepartment> allDeps;
+            List<string> depGroups;
+            string fakeDep;
+
+            List<BankBalanceModel> BBM = new List<BankBalanceModel>();
+            List<Absence> allAbs = new List<Absence>();
+            List<Overtime> allOT = new List<Overtime>();
+            List<Flex> allFLEX = new List<Flex>();
+            List<CVACX> allCVACX = new List<CVACX>();
+
+            DateTime startD;
+            DateTime endD;
+
+            DateTime startDOT;
+            DateTime endDOT;
+
+            List<User> myUsers = new List<User>();
+            List<string> myUList = new List<string>();
+            string selectU;
+            //Task<IGraphServiceUsersCollectionPage> ICTStaff;
+
+            Overtime myOTSub = new Overtime();
+
+            bool BDDisplay = true;
+            bool ARPDisplay = false;
+            bool CRPDisplay = false;
+            bool MRPDisplay = false;
+            bool ADRDisplay = true;
+            bool EASDisplay = false;
+            bool OTRPDisplay = false;
+            bool OTDRDisplay = false;
+            bool OTBDisplay = false;
+            bool AARDisplay = false;
+
+            bool FRPDisplay = false;
+
+            int ARP = 0;
+            int OTRP = 0;
+            int FRP = 0;
+            int CRP = 0;
+            int MRP = 0;
+
+            Absence mySub = new Absence();
+            List<AbsCodeModel> myCodes = new List<AbsCodeModel>();
+            string subEmpID;
+            List<User> myUsersR = new List<User>();
+            bool sendNotif = true;
+
+            float OTStraight = 0;
+            float OTNormal = 0;
+            float OTSS = 0;
+            float OTCalc = 0;
+            float OTPay = 0;
+            float LTMOUsed = 0;
+            float OTAvail = 0;
+
+            List<Overtime> selOT = new List<Overtime>();
+            List<Absence> selLTMO = new List<Absence>();
+            List<Flex> selFX = new List<Flex>();
+            List<Absence> selFxAb = new List<Absence>();
+
+            DateTime SortingSeedDate = new DateTime(2021, 9, 1);//Sept 1, 2021
+            DateTime CurrentDate = DateTime.Now;
+            int schoolYear;
+            List<bool> DisplaySort = new List<bool>();
+
+            bool PlantOPTSup = false;
+            string PlantOPTMem = "";
+            string PlantOPTSupTitle = "Supervisor, Plant Services Administration and Community Use$$Assistant Manager - Plant Operations";
+            bool PlantNUSup = false;
+            string PlantNUMem = "Manager Plant Services Operations$$Assistant Manager - Plant Operations";
+
+            protected override async Task OnInitializedAsync()
+            {
+
+            startD = DateTime.Now;
+            endD = DateTime.Now.AddDays(1);
+            startDOT = DateTime.Now;
+            endDOT = DateTime.Now.AddDays(1);
+            try
+            {
+                var credentials = new ClientSecretCredential(
+                config["AzureAD:TenantId"],
+                config["AzureAD:ClientId"],
+                config["AzureAD:ClientSecret"],
+                new TokenCredentialOptions { AuthorityHost = AzureAuthorityHosts.AzurePublicCloud });
+
+                GraphServiceClient GSC = new GraphServiceClient(credentials);
+
+                List<string> PlantAdmin;
+
+                user = await GraphServiceClient.Me.Request().Select(e => new
+                {
+                    e.Department,
+                    e.OfficeLocation,
+                    e.JobTitle,
+                    e.UserPrincipalName,
+                    e.Mail,
+                    e.GivenName,
+                    e.DisplayName,
+                    e.Surname,
+                    e.MobilePhone,
+                    e.Id,
+                    e.EmployeeId
+                }).GetAsync();
+
+
+                allDeps = (await sqlSer.GetDeps()).ToList();
+
+                depGroups = new List<string>();
+                foreach (UserDepartment d in allDeps)
+                {
+                    if (d.DNoG != 1)
+                    {
+                        depGroups.Add(d.DGID);
+                    }
+                    else
+                    {
+                        if (d.DName == "Plant: Admin")
+                        {
+                            PlantAdmin = d.DGID.Split("$$").ToList();
+                            if (PlantAdmin.Contains(user.JobTitle))
+                            {
+                                myDep = d;
+                            }
+                        }
+                    }
+                }
+
+                if (myDep == null)
+                {
+                    var resultG = await (GraphServiceClient.Me.CheckMemberGroups(depGroups).Request().PostAsync());
+                    string myGroupID = resultG.CurrentPage[0];
+
+                    foreach (UserDepartment n in allDeps)
+                    {
+                        if (n.DGID == myGroupID)
+                        //if (n.DName == "Plant: Admin")
+                        {
+                            myDep = n;
+                        }
+                    }
+                }
+
+                //Get all members of "Azure ICT All Staff"
+                Microsoft.Graph.IGroupMembersCollectionWithReferencesPage myStaff;
+                Microsoft.Graph.IGroupMembersCollectionWithReferencesPage myStaffR;
+                List<DirectoryObject> myStaffList = new List<DirectoryObject>();
+                List<DirectoryObject> myStaffListR = new List<DirectoryObject>();
+                //if(false)
+                if (myDep.DName == "ICT")
+                {
+                    //60802aa3-21f5-43c9-85c1-fe083060671a
+                    myStaff = await GSC.Groups[myDep.DGID].Members.Request().GetAsync();
+                    myStaffR = await GSC.Groups["60802aa3-21f5-43c9-85c1-fe083060671a"].Members.Request().GetAsync();
+                    myStaffList.AddRange(myStaff.CurrentPage.ToList());
+                    myStaffListR.AddRange(myStaffR.CurrentPage.ToList());
+
+                    while (myStaff.NextPageRequest != null)
+                    {
+                        myStaff = await (myStaff.NextPageRequest.GetAsync());
+                        myStaffList.AddRange(myStaff.CurrentPage.ToList());
+                    };
+                    //myStaffList = myStaff.CurrentPage.ToList();
+                    while (myStaffR.NextPageRequest != null)
+                    {
+                        myStaffR = await (myStaffR.NextPageRequest.GetAsync());
+                        myStaffListR.AddRange(myStaffR.CurrentPage.ToList());
+                    };
+                    //myStaffListR = myStaffR.CurrentPage.ToList();
+                }
+                else
+                {
+                    if (user.JobTitle == "Supervisor, Plant Services Administration and Community Use" || user.JobTitle == "Assistant Manager - Plant Operations")//Plant OPT
+                    {
+                        PlantOPTSup = true;
+
+                        List<string> myjt = new List<string>();
+                        foreach (UserDepartment n in allDeps)
+                        {
+                            if (n.DName.Contains("Plant") && (n.DName.Contains("OPT Staff")))
+                            {
+                                myjt = n.DGID.Split("$$").ToList();
+                            }
+                        }
+                        foreach (string jt in myjt)
+                        {
+                            var emps = (await GSC.Users.Request().Filter($"jobTitle eq '{jt}'").GetAsync()).CurrentPage.ToList();
+                            myStaffList.AddRange(emps);
+                        }
+                    }
+                    if (user.JobTitle == "Manager Plant Services Operations" || user.JobTitle == "Assistant Manager - Plant Operations")//Plant Non Union
+                    {
+                        PlantNUSup = true;
+
+                        List<string> myjt = new List<string>();
+                        foreach (UserDepartment n in allDeps)
+                        {
+                            if (n.DName.Contains("Plant") && (n.DName.Contains("non union")))
+                            {
+                                myjt = n.DGID.Split("$$").ToList();
+                            }
+                        }
+                        foreach (string jt in myjt)
+                        {
+                            var emps = (await GSC.Users.Request().Filter($"jobTitle eq '{jt}'").GetAsync()).CurrentPage.ToList();
+                            myStaffList.AddRange(emps);
+                        }
+                    }
+                    foreach (UserDepartment n in allDeps)
+                    {
+                        if (n.DName.Contains("Plant") && !(n.DName.Contains("OPT Staff")) && !(n.DName.Contains("non union")) && !(n.DName.Contains("Admin")))
+                        {
+                            myStaff = await GSC.Groups[n.DGID].Members.Request().GetAsync();
+                            myStaffList.AddRange(myStaff.CurrentPage.ToList());
+                            while (myStaff.NextPageRequest != null)
+                            {
+                                myStaff = await (myStaff.NextPageRequest.GetAsync());
+                                myStaffList.AddRange(myStaff.CurrentPage.ToList());
+                            };
+                            //myStaffList.AddRange(myStaff.CurrentPage.ToList());
+                        }
+                    }
+                }
+
+
+                //var myStaffList = myStaff.CurrentPage.ToList();
+
+                foreach (var u in myStaffList)
+                {
+                    var tempUser = await GSC.Users[u.Id].Request().Select(e => new
+                    {
+                        e.Department,
+                        e.OfficeLocation,
+                        e.JobTitle,
+                        e.UserPrincipalName,
+                        e.Mail,
+                        e.GivenName,
+                        e.DisplayName,
+                        e.Surname,
+                        e.MobilePhone,
+                        e.Id,
+                        e.EmployeeId
+                    }).GetAsync();
+                    myUList.Add(tempUser.EmployeeId);
+                    myUsers.Add(tempUser);
+                }
+                myUsers = myUsers.OrderBy(p => p.DisplayName).ThenBy(p => p.OfficeLocation).ToList();
+
+                foreach (var u in myStaffListR)
+                {
+                    var tempUser = await GSC.Users[u.Id].Request().Select(e => new
+                    {
+                        e.Department,
+                        e.OfficeLocation,
+                        e.JobTitle,
+                        e.UserPrincipalName,
+                        e.Mail,
+                        e.GivenName,
+                        e.DisplayName,
+                        e.Surname,
+                        e.MobilePhone,
+                        e.Id,
+                        e.EmployeeId
+                    }).GetAsync();
+                    myUsersR.Add(tempUser);
+                }
+            }
+            catch (Exception ex)
+            {
+                ConsentHandler.HandleException(ex);
+            }
+            BBM = (await sqlSer.GetBalance(myUList)).ToList();
+            allAbs = (await sqlSer.GetAllAbsence()).ToList();
+            allOT = (await sqlSer.GetAllOT()).ToList();
+            allFLEX = (await sqlSer.GetAllFlex()).ToList();
+            sortUsers();
+
+            @foreach (var ab in allAbs)
+            {
+                //if(ab.SupervisorID == user.EmployeeId)//Only Display absences for specific supervisor
+                if (myDep.DName == ab.Department || (myDep.DName.Contains("Plant") && ab.Department.Contains("Plant")))//All supervisors see all Absence Approvals
+                {
+                    if (ab.Status == "Requires Approval")
+                    {
+                        ARP += 1;
+                    }
+                    else if (ab.Status == "Cancel Requires Approval")
+                    {
+                        CRP += 1;
+                    }
+                    else if (ab.Status == "Modified Requires Approval")
+                    {
+                        MRP += 1;
+                    }
+                }
+            }
+            @foreach(var ot in allOT)
+            {
+                if(ot.Status == "Submitted")
+                {
+                    OTRP += 1;
+                }
+            }
+            @foreach(var fx in allFLEX)
+            {
+                if (fx.Status == "Requires Approval")
+                {
+                    FRP += 1;
+                }
+            }
+
+            mySub.startD = DateTime.Now.Date;
+            mySub.endD = DateTime.Now.Date;
+            mySub.pDate = DateTime.Now.Date;
+            mySub.PartialD = false;
+            mySub.partTypeV = "No";
+            mySub.LTMOHours = 0;
+            calcLastPay();
+            myCodes = (await sqlSer.GetAbsCodes()).ToList();
+
+            myOTSub.OTType = "Balance";
+            myOTSub.OTDate = DateTime.Today;
+            myOTSub.OTstartT = "Balance";
+            myOTSub.OTendT = "Balance";
+            myOTSub.OTSunStat = false;
+            myOTSub.Status = "Approved";
+            myOTSub.OTHours = 0;
+
+            }
+
+            public async void ChangeSel(string uID)
+            {
+            OTStraight = 0;
+            OTNormal = 0;
+            OTSS = 0;
+            OTCalc = 0;
+            OTPay = 0;
+            LTMOUsed = 0;
+            OTAvail = 0;
+
+            selectU = uID;
+            allCVACX = (await sqlSer.GetVACX(selectU)).ToList();
+            selOT = (await sqlSer.GetOT(uID)).ToList();
+            selFX = (await sqlSer.GetEmpFlex(uID)).ToList();
+            selLTMO = (await sqlSer.GetRecentLTMO(uID)).ToList();
+            selFxAb = (await sqlSer.GetFlexAbs(uID)).ToList();
+            DisplaySort = new List<bool>();
+
+            int temp1 = 0;
+            int temp2 = 0;
+            //Sort sel OT for Display
+            if (selOT != null && selOT.Count > 0)
+            {
+                selOT = selOT.OrderByDescending(d => d.OTDate).ToList();
+                temp1 = (selOT[0].OTDate.Month < 9 ? (selOT[0].OTDate.Year - 1) : selOT[0].OTDate.Year);
+            }
+            if (selFX != null && selFX.Count > 0)
+            {
+                selFX = selFX.OrderByDescending(d => d.CreateDate).ToList();
+                temp2 = (selFX[0].CreateDate.Month < 9 ? (selFX[0].CreateDate.Year - 1) : selFX[0].CreateDate.Year);
+            }
+            schoolYear = (temp1 > temp2 ? temp1 : temp2);
+            bool myloop = true;
+            DateTime rangeStart = SortingSeedDate;
+            if ((selOT == null || selOT.Count == 0) && (selFX == null || selFX.Count == 0))
+            {
+                myloop = false;
+                schoolYear = (CurrentDate.Month < 9 ? (CurrentDate.Year - 1) : CurrentDate.Year);
+            }
+            while (myloop)
+            {
+                DisplaySort.Add(false);
+                //Increment Range Start and Check if it is greater than current date for exit condition
+                rangeStart = rangeStart.AddYears(1);
+                if (rangeStart > CurrentDate && (((selOT != null && selOT.Count > 0) && selOT[0].OTDate < rangeStart) || ((selFX != null && selFX.Count > 0) && selFX[0].CreateDate < rangeStart)))
+                {
+                    schoolYear = rangeStart.Year - 1;
+                    myloop = false;
+                }
+            }
+
+            if ((selOT != null && selOT.Count != 0) || (selFX != null && selFX.Count != 0))
+            {
+                DisplaySort[0] = true;
+            }
+            this.StateHasChanged();
+            }
+
+            public void sortUsers()
+            {
+            myUsers.Sort((x, y) => string.Compare(x.DisplayName, y.DisplayName));
+            }
+
+            class AbsAppItem
+            {
+                public Absence appAbI; public string AbsIDI; public bool ApprovalI; public string empEmailI; public string dResI;
+            }
+
+            class OTAppItem
+            {
+                public Overtime appOTI; public string OTIDI; public bool ApprovalI; public string empEmailI; public string dResI;
+            }
+
+            class FXAppItem
+            {
+                public Flex appFXI; public string FXIDI; public bool ApprovalI; public string empEmailI; public string dResI;
+            }
+
+            List<AbsAppItem> AppList = new List<AbsAppItem>();
+            List<OTAppItem> OTAppList = new List<OTAppItem>();
+            List<FXAppItem> FXAppList = new List<FXAppItem>();
+
+            public void UpdateAbsApp(Absence appAb, string AbsID, bool Approval, string empEmail, string dRes)
+            {
+            AbsAppItem myApp = new AbsAppItem();
+            myApp.appAbI = appAb;
+            myApp.AbsIDI = AbsID;
+            myApp.ApprovalI = Approval;
+            myApp.empEmailI = empEmail;
+            myApp.dResI = dRes;
+            AppList.Add(myApp);
+            }
+
+            public void UpdateOTsApp(Overtime appOT, string OTID, bool Approval, string empEmail)
+            {
+            OTAppItem myApp = new OTAppItem();
+            myApp.appOTI = appOT;
+            myApp.OTIDI = OTID;
+            myApp.ApprovalI = Approval;
+            myApp.empEmailI = empEmail;
+            OTAppList.Add(myApp);
+            }
+
+            public void UpdateFXsApp(Flex appFX, string FXID, bool Approval, string empEmail)
+            {
+                FXAppItem myApp = new FXAppItem();
+                myApp.appFXI = appFX;
+                myApp.FXIDI = FXID;
+                myApp.ApprovalI = Approval;
+                myApp.empEmailI = empEmail;
+                FXAppList.Add(myApp);
+            }
+
+            bool SubmitAppList = false;
+            public async void SubmitAbsApp()
+            {
+                SubmitAppList = true;
+                foreach(AbsAppItem i in AppList)
+                {
+                    AbsApp(i.appAbI, i.AbsIDI, i.ApprovalI, i.empEmailI, i.dResI);
+                }
+            }
+
+            public async void ClearAbsApp()
+            {
+                AppList = new List<AbsAppItem>();
+            }
+
+            public async void SubmitOTsApp()
+            {
+                SubmitAppList = true;
+                foreach (OTAppItem i in OTAppList)
+                {
+                    OTApp(i.appOTI, Int32.Parse(i.OTIDI), i.ApprovalI, i.empEmailI);
+                }
+            }
+
+            public async void ClearOTsApp()
+            {
+                OTAppList = new List<OTAppItem>();
+            }
+
+            public async void SubmitFXsApp()
+            {
+                SubmitAppList = true;
+                foreach (FXAppItem i in FXAppList)
+                {
+                    FXApp(i.appFXI, Int32.Parse(i.FXIDI), i.ApprovalI, i.empEmailI);
+                }
+            }
+
+            public async void ClearFXsApp()
+            {
+                FXAppList = new List<FXAppItem>();
+            }
+
+            public int AppListContains(string id)
+            {
+                foreach (AbsAppItem i in AppList)
+                {
+                    if(i.AbsIDI == id)
+                    {
+                        if (i.ApprovalI)
+                        {
+                            return 1;//Approval
+                        }
+                        return 2;//Deny
+                    }
+                }
+                return 0;//Not in list
+            }
+
+            public int AppOTListContains(string id)
+            {
+                foreach (OTAppItem i in OTAppList)
+                {
+                    if (i.OTIDI == id)
+                    {
+                        if (i.ApprovalI)
+                        {
+                            return 1;//Approval
+                        }
+                        return 2;//Deny
+                    }
+                }
+                return 0;//Not in list
+            }
+
+            public int AppFXListContains(string id)
+            {
+                foreach (FXAppItem i in FXAppList)
+                {
+                    if (i.FXIDI == id)
+                    {
+                        if (i.ApprovalI)
+                        {
+                            return 1;//Approval
+                        }
+                        return 2;//Deny
+                    }
+                }
+                return 0;//Not in list
+            }
+
+
+            public async void AbsApp(Absence appAb, string AbsID, bool Approval, string empEmail, string dRes)
+            {
+            if (Approval)
+            {
+                string body = @"<div>
+                <h1>Absence Approved</h1>
+                <div> Absence ID: " + appAb.AbsenceID + @"</div>
+                <div> Absence Code: " + appAb.AbsCode + @"</div>
+                <div> Partial Type: " + appAb.partTypeV + @"</div>
+                <div> Start Date: " + appAb.startD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> End Date: " + appAb.endD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> Shift Start: " + DisplayTime(appAb.shiftStart) + @"</div>
+                <div> Absence Start Time: " + DisplayTime(appAb.arrivalT)+ @"</div>
+                <div> Absence End Time: " + DisplayTime(appAb.departT) + @"</div>
+                <div> Status: " + appAb.Status + @"</div>
+                <div> Notes: " + appAb.aNotes + @"</div>
+                <div>Approval Reason:  " + dRes + @"</div>
+            </div>";
+                //Accepted
+                await sqlSer.updateAbsence("Status", "Approved", AbsID);
+                await sqlSer.updateAbsence("AppDenyDate", DateTime.Now.ToString(), AbsID);
+                await sqlSer.updateAbsence("DenyReason", dRes, AbsID);
+                await sendMail(body, "ART Absence Approved: " + appAb.EmpName + " " + AbsID, empEmail);
+            }
+            else
+            {
+                string body = @"<div>
+                <h1>Absence Denied</h1>
+                <div> Absence ID: " + appAb.AbsenceID + @"</div>
+                <div> Absence Code: " + appAb.AbsCode + @"</div>
+                <div> Partial Type: " + appAb.partTypeV + @"</div>
+                <div> Start Date: " + appAb.startD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> End Date: " + appAb.endD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> Shift Start: " + DisplayTime(appAb.shiftStart) + @"</div>
+                <div> Absence Start Time: " + DisplayTime(appAb.arrivalT) + @"</div>
+                <div> Absence End Time: " + DisplayTime(appAb.departT) + @"</div>
+                <div> Status: " + appAb.Status + @"</div>
+                <div> Notes: " + appAb.aNotes + @"</div>
+                <div>Deny Reason:  " + dRes + @"</div>
+            </div>";
+                //Rejected
+                await sqlSer.updateAbsence("Status", "Denied", AbsID);
+                await sqlSer.updateAbsence("AppDenyDate", DateTime.Now.ToString(), AbsID);
+                await sqlSer.updateAbsence("DenyReason", dRes, AbsID);
+                await sendMail(body, "ART Absence Denied: " + appAb.EmpName + " " + AbsID, empEmail);
+            }
+
+            }
+
+            public async void CanApp(Absence appAb, string AbsID, bool Approval, string empEmail)
+            {
+            if (Approval)
+            {
+                string body = @"<div>
+                <h1>Absence Cancel Approved</h1>
+                <div> Absence ID: " + appAb.AbsenceID + @"</div>
+                <div> Absence Code: " + appAb.AbsCode + @"</div>
+                <div> Partial Type: " + appAb.partTypeV + @"</div>
+                <div> Start Date: " + appAb.startD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> End Date: " + appAb.endD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> Shift Start: " + DisplayTime(appAb.shiftStart) + @"</div>
+                <div> Absence Start Time: " + DisplayTime(appAb.arrivalT) + @"</div>
+                <div> Absence End Time: " + DisplayTime(appAb.departT) + @"</div>
+                <div> Status: " + appAb.Status + @"</div>
+                <div> Notes: " + appAb.aNotes + @"</div>
+            </div>";
+                //Accepted
+                await sqlSer.updateAbsence("Status", "Cancel Approved", AbsID);
+                await sqlSer.updateAbsence("CancelDate", DateTime.Now.ToString(), AbsID);
+                await sendMail(body, "ART Absence Cancel Approved: " + appAb.EmpName + " " + AbsID, empEmail);
+            }
+            else
+            {
+                string body = @"<div>
+                <h1>Absence Cancel Denied</h1>
+                <div> Absence ID: " + appAb.AbsenceID + @"</div>
+                <div> Absence Code: " + appAb.AbsCode + @"</div>
+                <div> Partial Type: " + appAb.partTypeV + @"</div>
+                <div> Start Date: " + appAb.startD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> End Date: " + appAb.endD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> Shift Start: " + DisplayTime(appAb.shiftStart) + @"</div>
+                <div> Absence Start Time: " + DisplayTime(appAb.arrivalT) + @"</div>
+                <div> Absence End Time: " + DisplayTime(appAb.departT) + @"</div>
+                <div> Status: " + appAb.Status + @"</div>
+                <div> Notes: " + appAb.aNotes + @"</div>
+            </div>";
+                //Rejected
+                await sqlSer.updateAbsence("Status", "Cancel Denied", AbsID);
+                await sendMail(body, "ART Absence Cancel Denied: " + appAb.EmpName + " " + AbsID, empEmail);
+            }
+
+            }
+
+            public async void ModApp(Absence appAb, string AbsID, bool Approval, string empEmail)
+            {
+            if (Approval)
+            {
+                string body = @"<div>
+                <h1>Absence Modification Approved</h1>
+                <div> Absence ID: " + appAb.AbsenceID + @"</div>
+                <div> Absence Code: " + appAb.AbsCode + @"</div>
+                <div> Partial Type: " + appAb.partTypeV + @"</div>
+                <div> Start Date: " + appAb.startD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> End Date: " + appAb.endD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> Shift Start: " + DisplayTime(appAb.shiftStart) + @"</div>
+                <div> Absence Start Time: " + DisplayTime(appAb.arrivalT) + @"</div>
+                <div> Absence End Time: " + DisplayTime(appAb.departT) + @"</div>
+                <div> Status: " + appAb.Status + @"</div>
+                <div> Notes: " + appAb.aNotes + @"</div>
+            </div>";
+                //Accepted
+                await sqlSer.updateAbsence("Status", "Modification Approved", AbsID);
+                await sendMail(body, "ART Absence Modification Approved: " + appAb.EmpName + " " + AbsID, empEmail);
+            }
+            else
+            {
+                string body = @"<div>
+                <h1>Absence Modification Denied</h1>
+                <div> Absence ID: " + appAb.AbsenceID + @"</div>
+                <div> Absence Code: " + appAb.AbsCode + @"</div>
+                <div> Partial Type: " + appAb.partTypeV + @"</div>
+                <div> Start Date: " + appAb.startD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> End Date: " + appAb.endD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> Shift Start: " + DisplayTime(appAb.shiftStart) + @"</div>
+                <div> Absence Start Time: " + DisplayTime(appAb.arrivalT) + @"</div>
+                <div> Absence End Time: " + DisplayTime(appAb.departT) + @"</div>
+                <div> Status: " + appAb.Status + @"</div>
+                <div> Notes: " + appAb.aNotes + @"</div>
+            </div>";
+                //Rejected
+                await sqlSer.updateAbsence("Status", "Modification Denied", AbsID);
+                await sendMail(body, "ART Absence Modification Denied: " + appAb.EmpName + " " + AbsID, empEmail);
+            }
+                await Task.Delay(1000);
+            }
+
+            public void EmailNotification(bool Approved, string empEmail)
+            {
+
+            }
+
+            string SupMail = "";
+            int AppListCount = 0;
+            public async Task sendMail(string body, string subject, string email)
+            {
+            
+            SupMail = "sweemic@bwdsb.on.ca";
+
+            bool isOT = subject.Contains("Overtime");
+            if (!_navigationManager.Uri.Contains("localhost") && !_navigationManager.Uri.Contains("sbx"))
+            {
+                if (isOT)
+                {
+                    mailSer.SendEmailAsync(email, user.Mail, subject, body);//awaiting causes a hangup
+                }
+                else
+                {
+                    mailSer.SendEmailAsync(email, user.Mail + "," + myDep.DAssist, subject, body);//awaiting causes a hangup
+                    await Task.Delay(500);
+                }
+            }
+            if (_navigationManager.Uri.Contains("localhost"))
+            {
+                mailSer.SendEmailAsync(user.Mail, user.Mail, subject, body);//awaiting causes a hangup
+                await Task.Delay(500);
+            }
+            if (SubmitAppList)//Part of the Multi Submit
+            {
+                AppListCount++;
+                if(AppListCount == AppList.Count)//Refresh after processing all emails from the multi submit
+                {
+                    this.StateHasChanged();
+                    _navigationManager.NavigateTo("absadmin", true);
+                }
+                if (AppListCount == OTAppList.Count)//Refresh after processing all emails from the multi submit
+                {
+                    this.StateHasChanged();
+                    _navigationManager.NavigateTo("absadmin", true);
+                }
+                if (AppListCount == FXAppList.Count)//Refresh after processing all emails from the multi submit
+                {
+                    this.StateHasChanged();
+                    _navigationManager.NavigateTo("absadmin", true);
+                }
+            }
+            else
+            {
+                this.StateHasChanged();
+                _navigationManager.NavigateTo("absadmin", true);
+            }
+            }
+
+            public async void cancelAbs(string absID, string res, string empMail)
+            {
+            string body = @"<div>
+            <h1>Absence Canceled</h1>
+            <div>Absence ID: " + absID + @"</div>
+            <div>Cancel Reason: " + res + @"</div>
+
+            </div>";
+            await sqlSer.updateAbsence("Status", "Canceled", absID);
+            await sqlSer.updateAbsence("CancelDate", DateTime.Now.ToString(), absID);
+            await sqlSer.updateAbsence("CancelReason", res, absID);
+            //email employee
+            await sendMail(body, "ART Absence Canceled: " + absID, empMail);
+            }
+
+            public void FakeDepartment(string s)
+            {
+            fakeDep = s;
+            myDep.DName = fakeDep.Split("$$")[0];
+            myDep.DGID = fakeDep.Split("$$")[1];
+            }
+
+            public void NavClick(int i)
+            {
+            switch (i)
+            {
+                case 1:
+                    BDDisplay = !BDDisplay;
+                    break;
+                case 2:
+                    ARPDisplay = !ARPDisplay;
+                    break;
+                case 3:
+                    CRPDisplay = !CRPDisplay;
+                    break;
+                case 4:
+                    MRPDisplay = !MRPDisplay;
+                    break;
+                case 5:
+                    ADRDisplay = !ADRDisplay;
+                    break;
+                case 6:
+                    EASDisplay = !EASDisplay;
+                    break;
+                case 7:
+                    OTRPDisplay = !OTRPDisplay;
+                    break;
+                case 8:
+                    OTDRDisplay = !OTDRDisplay;
+                    break;
+                case 9:
+                    OTBDisplay = !OTBDisplay;
+                    break;
+                case 10:
+                    AARDisplay = !AARDisplay;
+                    break;
+                case 11:
+                    FRPDisplay = !FRPDisplay;
+                    break;
+                default:
+                    break;
+            }
+            }
+
+        private async void OnSubmitOT()
+        {
+            string officeLoc = "";
+            if (subEmpID != null)
+            {
+                foreach (var u in myUsers)
+                {
+                    if (u.EmployeeId == subEmpID)
+                    {
+                        myOTSub.EmployeeID = u.EmployeeId;
+                        myOTSub.EmpName = u.DisplayName;
+                        myOTSub.EmployeeMail = u.UserPrincipalName;
+                        officeLoc = u.OfficeLocation;
+                    }
+                }
+                foreach (var u in myUsersR)
+                {
+                    if (u.EmployeeId == subEmpID)
+                    {
+                        myOTSub.EmployeeID = u.EmployeeId;
+                        myOTSub.EmpName = u.DisplayName;
+                        myOTSub.EmployeeMail = u.UserPrincipalName;
+                        officeLoc = u.OfficeLocation;
+                    }
+                }
+
+                //SQL Insert here to get OTID
+                myOTSub.OTID = sqlSer.CreateOT(myOTSub);
+
+                string body = @"<div>
+        <h1> " + myOTSub.EmpName + @" OT Balance Submitted by Supervisor</h1>
+        <div> Overtime ID: " + myOTSub.OTID + @"</div>
+        <div> Overtime Type: " + myOTSub.OTType + @"</div>
+        <div> Overtime Status: " + myOTSub.Status + @"</div>
+        <div> Balance Description: " + myOTSub.OTDescription + @"</div>
+        </div>";
+                if (!_navigationManager.Uri.Contains("localhost") && !_navigationManager.Uri.Contains("sbx"))
+                {
+                    await sendMail(body, "ART Overtime Submitted by Supervisor: " + myOTSub.EmpName + " " + myOTSub.OTID, myOTSub.EmployeeMail);
+                }
+
+                this.StateHasChanged();
+                _navigationManager.NavigateTo("absadmin", true);
+            }
+        }
+
+        private void startChange(DateTime d)
+        {
+            mySub.startD = d;
+            if (d > mySub.endD)
+            {
+                mySub.endD = d;
+            }
+            mySub.startD = d;
+        }
+
+        public void changeSelectedEmp(string s)
+        {
+            subEmpID = s;
+            foreach (var u in myUsers)
+            {
+                if (u.EmployeeId == subEmpID)
+                {
+                    mySub.EmployeeID = u.EmployeeId;
+                    mySub.EmpName = u.DisplayName;
+                    mySub.EmployeeMail = u.UserPrincipalName;
+                }
+            }
+            foreach (var u in myUsersR)
+            {
+                if (u.EmployeeId == subEmpID)
+                {
+                    mySub.EmployeeID = u.EmployeeId;
+                    mySub.EmpName = u.DisplayName;
+                    mySub.EmployeeMail = u.UserPrincipalName;
+                }
+            }
+        }
+
+        public void changeSelectedsID(string s)
+        {
+            sID = s;
+            foreach (var u in myUsers)
+            {
+                if (u.EmployeeId == sID)
+                {
+                    sEmployee = u;
+                }
+            }
+            foreach (var u in myUsersR)
+            {
+                if (u.EmployeeId == sID)
+                {
+                    sEmployee = u;
+                }
+            }
+        }
+
+        DateTime LastPayDay;
+        DateTime RefDate = new DateTime(2023, 4, 29);//Reference pay date
+        DateTime todayRef;
+
+        public void calcLastPay()
+        {
+            todayRef = DateTime.Now;
+            int daysSinceRef = (int)(todayRef - RefDate).TotalDays;
+            int daysSincePay = daysSinceRef % 14;
+            LastPayDay = todayRef.Date.AddDays(-1 * daysSincePay);
+            startD = LastPayDay;
+            endD = startD.Date.AddDays(14);
+            startDOT = LastPayDay;
+            endDOT = startDOT.Date.AddDays(14);
+        }
+
+        public async void OTApp(Overtime appOT, int OTID, bool Approval, string empEmail)
+        {
+            if (Approval)
+            {
+                string body = @"<div>
+        <h1>" + appOT.EmpName + @" Overtime Approved</h1>
+        <div> Overtime ID: " + appOT.OTID + @"</div>
+        <div> Employee Name: " + appOT.EmpName + @"</div>
+        <div> Overtime Type: " + appOT.OTType + @"</div>
+        <div> Overtime Date: " + appOT.OTDate.ToString("yyyy-MMM-dd") + @"</div>
+        <div> OT start Time: " + appOT.OTstartT + @"</div>
+        <div> OT End Time: " + appOT.OTendT + @"</div>
+        <div> Overtime Hours: " + appOT.OTHours + @"</div>
+        <div> Sunday or Stat Holiday: " + appOT.OTSunStat + @"</div>
+        <div> Status: Approved</div>
+        <br/>
+        <div> Overtime Description: " + appOT.OTDescription + @"</div>
+        </div>";
+                //Accepted
+                await sqlSer.updateOvertime("OT_Status", "Approved", OTID.ToString());
+                await sendMail(body, "ART Overtime Approved: " + appOT.EmpName + " " + appOT.OTID, empEmail);
+            }
+            else
+            {
+                string body = @"<div>
+        <h1>" + appOT.EmpName + @" Overtime Denied</h1>
+        <div> Overtime ID: " + appOT.OTID + @"</div>
+        <div> Employee Name: " + appOT.EmpName + @"</div>
+        <div> Overtime Type: " + appOT.OTType + @"</div>
+        <div> Overtime Date: " + appOT.OTDate.ToString("yyyy-MMM-dd") + @"</div>
+        <div> OT start Time: " + appOT.OTstartT + @"</div>
+        <div> OT End Time: " + appOT.OTendT + @"</div>
+        <div> Overtime Hours: " + appOT.OTHours + @"</div>
+        <div> Sunday or Stat Holiday: " + appOT.OTSunStat + @"</div>
+        <div> Status: Denied</div>
+        <br/>
+        <div> Overtime Description: " + appOT.OTDescription + @"</div>
+        </div>";
+                //Rejected
+                await sqlSer.updateOvertime("OT_Status", "Denied", OTID.ToString());
+                await sendMail(body, "ART Overtime Denied: " + appOT.EmpName + " " + appOT.OTID, empEmail);
+            }
+        }
+
+        public async void FXApp(Flex appOT, int FXID, bool Approval, string empEmail)
+        {
+            if (Approval)
+            {
+                string body = @"<div>
+        <h1>" + appOT.EmpName + @" Flex Approved</h1>
+        <div> Flex ID: " + appOT.FXID + @"</div>
+        <div> Employee Name: " + appOT.EmpName + @"</div>
+        <div> Creation Date: " + appOT.CreateDate.ToString("yyyy-MMM-dd") + @"</div>
+        <div> Flex Hours: " + appOT.FlexHours + @"</div>
+        <div> Status: Approved</div>
+        <br/>
+        <div> Flex Description:<br />" + (MarkupString)Regex.Replace(HttpUtility.HtmlEncode(appOT.Description), "\n", "<br />") + @"</div>
+        </div>";
+                //Accepted
+                await sqlSer.updateFlex("FX_Status", "Approved", FXID.ToString());
+                await sendMail(body, "ART Flex Approved: " + appOT.EmpName + " " + appOT.FXID, empEmail);
+            }
+            else
+            {
+                string body = @"<div>
+        <h1>" + appOT.EmpName + @" Flex Denied</h1>
+        <div> Flex ID: " + appOT.FXID + @"</div>
+        <div> Employee Name: " + appOT.EmpName + @"</div>
+        <div> Creation Date: " + appOT.CreateDate.ToString("yyyy-MMM-dd") + @"</div>
+        <div> Flex Hours: " + appOT.FlexHours + @"</div>
+        <div> Status: Denied</div>
+        <div> Deny Reason: " + appOT.denReason + @"</div>
+        <br/>
+        <div> Flex Description:<br />" + (MarkupString)Regex.Replace(HttpUtility.HtmlEncode(appOT.Description), "\n", "<br />") + @"</div>
+        </div>";
+                //Rejected
+                await sqlSer.updateFlex("FX_DenyMes", appOT.denReason, FXID.ToString());
+                await sqlSer.updateFlex("FX_Status", "Denied", FXID.ToString());
+                await sendMail(body, "ART Flex Denied: " + appOT.EmpName + " " + appOT.FXID, empEmail);
+            }
+        }
+
+        private void TogDisSort(int i)
+        {
+            if (DisplaySort != null && DisplaySort.Count > i)
+            {
+                bool tempb = DisplaySort[i];
+                DisplaySort = DisplaySort.Select(c => { c = false; return c; }).ToList();
+                DisplaySort[i] = !tempb;
+            }
+        }
+
+            private static string DisplayTime(string? myTime)
+            {
+                if (string.IsNullOrWhiteSpace(myTime))
+                {
+                    return myTime ?? string.Empty;
+                }
+
+                return TimeOnly.TryParse(
+                myTime,
+                CultureInfo.CurrentCulture,
+                DateTimeStyles.AllowWhiteSpaces,
+                out var parsedTime)
+                ? parsedTime.ToString("hh:mm tt", CultureInfo.CurrentCulture)
+                : myTime;
+            }
+
+        }
+    </Authorized>
+    <NotAuthorized>
+        <h1>You are not an Admin user for ART</h1>
+    </NotAuthorized>
+</AuthorizeView>

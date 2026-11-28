@@ -1,0 +1,1804 @@
+﻿@using Microsoft.Identity.Web
+@* Shared form for submitting, editing, or submitting an absence on behalf of an employee. *@
+@using Microsoft.Graph
+@using System.Xml
+@using AbsenceReportingTool.Data.Models
+@using Azure.Identity
+@using System.Globalization
+
+@inject AbsenceReportingTool.Data.AccessService.SQLService sqlSer
+@inject AbsenceReportingTool.Data.AccessService.IMailService mailSer
+@inject AbsenceReportingTool.Data.AccessService.ICalendarService calSer
+@inject Microsoft.Graph.GraphServiceClient GraphServiceClient
+@inject MicrosoftIdentityConsentAndConditionalAccessHandler ConsentHandler
+@inject Microsoft.Extensions.Configuration.IConfiguration config
+@inject NavigationManager _navigationManager
+@inject IJSRuntime JsRuntime;
+
+<AuthorizeView Context="top">
+    <Authorized>
+        
+        @if (@user != null && myDep != null && (formMode != "supervisor" || (formMode == "supervisor" && subEmployee != null)))
+        {
+            <div style="width: 90%; margin-left:auto; margin-right:auto;">
+                @if(formMode == "normal")
+                {
+                    <div class="row pb-1">
+                        <div class="col">
+                            <h1> @user.DisplayName (@user.EmployeeId)</h1>
+                            <hr/>
+                        </div>
+                    </div>
+                    <div class="row">
+                        @if (user.JobTitle == "Programmer Specialist" && false)
+                        {
+                            <InputSelect id="mobileID" class="form-select form-control " style="max-width:300px;" Value="@fakeDep" ValueExpression="@( () => fakeDep )" ValueChanged="@( (string value) => FakeDepartment(value) )">
+                                @if (fakeDep == null)
+                                {
+                                    <option value="null">"Fake Department..."</option>
+                                }
+                                @foreach (var d in allDeps)
+                                {
+                                    <option value="@d.DName$$@d.DGID">@d.DName</option>
+                                }
+                            </InputSelect>
+                        }
+                    </div>
+                }
+                <div class="row">
+                    @if(formMode == "normal")
+                    {
+                        formClass = "col-md-auto col-lg-5 col-xl-3 pt-2 ps-0";
+                    }
+                    <div class="@formClass">
+                        <EditForm Model="@mySub" OnValidSubmit="@OnSubmit">
+                            <DataAnnotationsValidator />
+                            @if (Admins.Count > 0)
+                            {
+                                <div class="card">
+                                    <div class="card-body">
+                                        <div class="row mb-1">
+                                            <div class="col">
+                                                @if(formMode == "normal")
+                                                {
+                                                    <h2 class="card-title">Submit Absence</h2>
+                                                }
+                                                @if(formMode == "edit")
+                                                {
+                                                    <h2 class="card-title">Modify Absence</h2>
+                                                }
+                                                @if(formMode == "supervisor")
+                                                {
+                                                    <h2 class="card-title">Submit @subEmployee.DisplayName's Absence</h2>
+                                                }
+                                            </div>
+                                        </div>
+                                        <div class="row">
+                                            <div class="col">
+                                                <label class="form-label" for="mobileID">Absence Codes </label>
+                                                <InputSelect id="mobileID" class="form-select form-control " style="max-width:300px;" @bind-Value="mySub.AbsCodeDesc">
+                                                    @if (mySub.AbsCodeDesc == null)
+                                                    {
+                                                        <option value="null">"Select Absence Code..."</option>
+                                                    }
+                                                    @foreach (var c in myCodes)
+                                                    {
+                                                        if (myDep.DName.Contains(c.Department))
+                                                        {
+                                                            <option value="@c.Code+$+@c.Descript+$+@c.Approval">@c.Code @c.Descript</option>
+                                                        }
+                                                    }
+                                                </InputSelect>
+                                                <ValidationMessage For="@(() => mySub.AbsCodeDesc)" />
+                                                <hr class="w-75 my-3" />
+                                                @if (mySub.AbsCodeDesc != null && mySub.AbsCodeDesc.Contains("PDSO") && !PDAvail)
+                                                {
+                                                    <div style="color: red">Personal Day already used.</div>
+                                                }
+                                            </div>
+                                        </div>
+                                        <div class="row mb-2">
+                                            <div class="col">
+                                                <div class="">
+                                                    @if (myDep.DName == "ICT")
+                                                    {
+                                                        <div class="row">
+                                                            <div class="col">
+                                                                <label class="form-label" for="mobileID">Absence Type </label>
+                                                                <InputSelect id="mobileID" class="form-select form-control " style="max-width:300px;" @bind-Value="mySub.partTypeV">
+                                                                    <option value="No">Full Absence</option>
+                                                                    <option value="AM">Half Day (Morning Absence)</option>
+                                                                    <option value="PM">Half Day (Afternoon Absence)</option>
+                                                                    <option value="< or >">Other Partial Day Absence</option>
+                                                                </InputSelect>
+                                                            </div>
+                                                        </div>
+                                                    }
+                                                </div>
+                                            </div>
+                                        </div>
+                                        @if (mySub.partTypeV != "No")
+                                        {
+                                            <div class="row mb-2">
+                                                <div class="col-auto">
+                                                    <label class="form-label">Partial Date</label>
+                                                    <InputDate class="form-control" style="width:130px;" @bind-Value="mySub.pDate"></InputDate>
+                                                    <ValidationMessage For="@(() => mySub.pDate)" />
+                                                </div>
+                                            </div>
+                                            @if (mySub.partTypeV == "< or >")
+                                            {
+                                                <div class="row mb-2">
+                                                    <div class="col">
+                                                        <label class="form-label">Shift Start </label>
+
+                                                        <InputText id="shiftStart"
+                                                           type="time"
+                                                           class="form-control"
+                                                           style="width:150px;"
+                                                           onclick="this.showPicker()"
+                                                           @bind-Value="mySub.shiftStart" />
+                                                    </div>
+                                                </div>
+                                                <div class="row mb-2">
+                                                    <div class="col">
+                                                        <div class="row">
+                                                            <div class="col-auto">
+                                                                <div class="hover-text">
+                                                                    Absence Start Time
+                                                                    <span class="tooltip-text top">The start of the absence period</span>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        <div class="row">
+                                                            <div class="col-auto">
+                                                               <InputText id="absStart"
+                                                               type="time"
+                                                               class="form-control"
+                                                               style="width:150px;"
+                                                               onclick="this.showPicker()"
+                                                               @bind-Value="mySub.arrivalT" />
+                                                                <ValidationMessage For="@(() => mySub.arrivalT)" />
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="col">
+                                                        <div class="row">
+                                                            <div class="col-auto">
+                                                                <div class="hover-text">
+                                                                    Absence End Time
+                                                                    <span class="tooltip-text top">The end of the absence period or end of shift</span>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        <div class="row">
+                                                            <div class="col-auto">
+                                                                <InputText id="absEnd"
+                                                                type="time"
+                                                                class="form-control"
+                                                                style="width:150px;"
+                                                                onclick="this.showPicker()"
+                                                                @bind-Value="mySub.departT" />
+                                                                <ValidationMessage For="@(() => mySub.departT)" />
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                </div>
+                                            }
+                                        }
+                                        else
+                                        {
+
+                                            <div class="row mb-2">
+                                                <div class="col-auto">
+                                                    <label class="form-label">Start Date</label>
+                                                    <InputDate class="form-control" style="padding-right:0px;" max="@{DateTime.Now.AddYears(1).ToString("yyyy-MM-dd")}" Value="@mySub.startD" ValueChanged="@((DateTime s) => startChange(s))" ValueExpression="@(()=> mySub.startD)" />
+                                                </div>
+                                                <div class="col-auto">
+                                                    <label class="form-label">End Date</label>
+                                                    <InputDate class="form-control" style="padding-right:0px;" @bind-Value="mySub.endD" min="@mySub.startD.ToString("yyyy-MM-dd")" max="@{DateTime.Now.AddYears(1).ToString("yyyy-MM-dd")}"></InputDate>
+                                                    <ValidationMessage For="@(() => mySub.endD)" />
+                                                </div>
+                                            </div>
+                                        }
+                                        <AuthorizeView Roles="OvertimeUser" Context="OTHoursLTMO">
+                                            <Authorized>
+                                                @if (mySub.AbsCodeDesc != null && mySub.AbsCodeDesc.Contains("LTMO") && mySub.partTypeV == "< or >")
+                                                {
+                                                    <div class="row mb-2">
+                                                        <div class="col-auto">
+                                                            <label class="form-label">Lieu Hours Used</label>
+                                                            <InputNumber class="form-control" min="0" @bind-Value="mySub.LTMOHours"></InputNumber>
+                                                        </div>
+                                                    </div>
+                                                }
+                                                @if (mySub.AbsCodeDesc != null && mySub.AbsCodeDesc.Contains("FLEX") && mySub.partTypeV == "< or >")
+                                                {
+                                                    <div class="row mb-2">
+                                                        <div class="col-auto">
+                                                            <label class="form-label">Flex Hours Used</label>
+                                                            <InputNumber class="form-control" min="0" @bind-Value="mySub.FHours"></InputNumber>
+                                                        </div>
+                                                    </div>
+                                                }
+                                            </Authorized>
+                                        </AuthorizeView>
+                                        <hr class="w-75 my-3" />
+                                        <div class="row mb-3">
+                                            <div class="col">
+                                                <label class="form-label">Absence Reason</label>
+                                                <InputTextArea class="form-control" @bind-Value="mySub.Reason"></InputTextArea>
+                                            </div>
+                                        </div>
+                                        @if(formMode == "supervisor")
+                                        {
+                                            <div class="row">
+                                                <div class="col">
+                                                    <br />
+                                                    <label>Send Email Notification to @((mySub.EmpName  ?? "Employee").ToString())</label>
+                                                    <InputCheckbox @bind-Value="sendNotif"></InputCheckbox>
+
+                                                    <br />
+                                                </div>
+                                            </div>
+                                        }
+
+                                        <div class="row mb-2">
+                                            <div class="col">
+                                                @if(formMode != "edit")
+                                                {
+                                                    <button type="submit" class="btn btn-primary">Submit Absence</button>
+                                                }
+                                                else
+                                                {
+                                                    <button type="submit" class="btn btn-primary">Modify Absence</button>
+                                                }
+                                            </div>
+                                            @if(formMode == "edit")
+                                            {
+                                                <div class="col-auto ps-1">
+                                                    <InputText class="form-control"
+                                                               placeholder="Cancel Reason"
+                                                               @bind-Value="oldAbs.canReason"
+                                                               @oninput="@(_ => showCancelReasonError = false)" />
+                                                    @if (showCancelReasonError)
+                                                    {
+                                                        <div class="text-danger" role="alert">Enter a cancellation reason before cancelling the absence.</div>
+                                                    }
+                                                    <button type="button" class="btn btn-danger btn-sm" @onclick="@(() => passCancel(oldAbs))">Cancel Absence</button>
+                                                </div>
+                                            }
+                                        </div>
+                                        @if(FXEX)
+                                        {
+                                            <div class="row mb-2">
+                                                <div class="col">
+                                                    <h4>
+                                                        <span class="text-danger">Used Flex Hours cannot exceed the approved Flex Hours bank.</span
+                                                    </h4>
+                                                </div>
+                                            </div>
+                                        }
+                                        @if(OTEX)
+                                        {
+                                            <div class="row mb-2">
+                                                <div class="col">
+                                                    <h4>
+                                                        <span class="text-danger">Used OT Hours cannot exceed the approved OT Hours bank.</span
+                                                    </h4>
+                                                </div>
+                                            </div>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </EditForm>
+                    </div>
+                    @if(formMode == "normal")
+                    {
+                        <div class="col desktopOnly">
+                            <div class="row py-2">
+                                <div class="col p-0">
+                                    <div class="card">
+                                        <div class="card-body pb-0">
+                                            <div class="row mb-1">
+                                                <div class="col">
+                                                    <table class="table table-sm">
+                                                        <thead>
+                                                            <tr class="">
+                                                                <th class="w-60"> Absence Type </th>
+                                                                <th class="" style="text-align:center;"> Allocated </th>
+                                                                <th class="" style="text-align:center;"> Posted </th>
+                                                                <th class="" style="text-align:center;"> Available </th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            @foreach (var b in BBM)
+                                                            {
+                                                                if (b.BBAlloc > 0)
+                                                                {
+                                                                    <tr class="">
+                                                                        <td class="" style="border-right: 3px solid;">@b.BBDescription (@b.BBAbsAccount)</td>
+                                                                        <td class="" style="text-align:center;">@b.BBAlloc</td>
+                                                                        <td class="" style="text-align:center;">@b.BBPosted</td>
+                                                                        <td class="" style="text-align:center;">@b.BBAvail</td>
+                                                                    </tr>
+                                                                }
+                                                            }
+                                                        </tbody>
+                                                        <caption class="pb-0">
+                                                            <small class="text-danger p-0">** Notice: Employees are responsible of making sure they have the correct number of bank days.</small>
+                                                            <small class="text-danger p-0">Bank days last updated: @LastPayDay</small>
+                                                        </caption>
+                                                    </table>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <AuthorizeView Roles="@($"{"OvertimeUser"}, {"OvertimeAdmin"}")" Context="OTFlexBank">
+                                <Authorized>
+                                    @if (mySub.AbsCodeDesc != null && mySub.AbsCodeDesc.Contains("LTMO"))//Show overtime bank
+                                    {
+                                        int sy = (CurrentDate.Month < 9 ? (CurrentDate.Year - 1) : CurrentDate.Year);
+                                        DateTime sklStart = new DateTime(sy, 09, 1);
+                                        DateTime sklEnd = new DateTime(sy + 1, 09, 1);
+                                        List<Overtime> CurrentOT = new List<Overtime>();
+                                        List<Absence> CurrentOTAbs = new List<Absence>();
+
+                                        if(myOT != null)
+                                        {
+                                            foreach (Overtime ot in myOT)
+                                            {
+                                                if (ot.Status.Contains("Approved") && !ot.Status.Contains("Cancel") && ot.OTDate >= sklStart && ot.OTDate < sklEnd)
+                                                {
+                                                    CurrentOT.Add(ot);
+                                                }
+                                            }
+                                        }
+                                        if(myOTAbs != null)
+                                        {
+                                            foreach (Absence otAbs in myOTAbs)
+                                            {
+                                                if (otAbs.Status.Contains("Approved") && !otAbs.Status.Contains("Cancel") && otAbs.startD >= sklStart && otAbs.endD < sklEnd)
+                                                {
+                                                    CurrentOTAbs.Add(otAbs);
+                                                }
+                                            }
+                                        }
+
+                                        if (CurrentOT.Count > 0)
+                                        {
+                                            float SubStraightHrs = CurrentOT.Where(e => e.OTType == "Submission").Sum(e => e.OTHours);
+                                            float SubNoStatHrs = (CurrentOT.Where(e => e.OTType == "Submission").Where(e => e.OTSunStat != true).Sum(e => e.OTHours));
+                                            float SubStatHrs = (CurrentOT.Where(e => e.OTType == "Submission").Where(e => e.OTSunStat == true).Sum(e => e.OTHours));
+
+                                            float PayoutHrs = (CurrentOT.Where(e => e.OTType == "Payout").Sum(e => e.OTHours));
+
+                                            float BalanceDn = (CurrentOT.Where(e => e.OTType == "Balance").Where(e => e.UpDown == "Down").Sum(e => e.OTHours));
+                                            float BalanceUp = (CurrentOT.Where(e => e.OTType == "Balance").Where(e => e.UpDown == "Up").Sum(e => e.OTHours));
+
+                                            float LTMOAbsHrs = 0;
+
+                                            if (CurrentOTAbs.Count > 0)
+                                            {
+                                                LTMOAbsHrs = CurrentOTAbs.Sum(e => e.LTMOHours);
+                                            }
+
+                                            OTAvail = SubNoStatHrs * (float)1.5 + SubStatHrs * 2 - PayoutHrs - LTMOAbsHrs + BalanceUp - BalanceDn;
+                                            <div class="row py-2">
+                                                <div class="col p-0">
+                                                    <div class="card">
+                                                        <div class="card-body pb-0">
+                                                            <div class="row mb-1">
+                                                                <div class="col" style="text-align: center;">
+                                                                    <h3>Approved OT, Payouts, and LTMO Hours @schoolYear / @(schoolYear + 1)</h3>
+                                                                </div>
+                                                            </div>
+                                                            <div class="row mb-1">
+                                                                <div class="col">
+                                                                    <table class="table">
+                                                                        <tr>
+                                                                            <th style="text-align:center;">
+                                                                                Straight Time
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                OT 1.5
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                OT 2.0
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                Calculated OT
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                OT Payout
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                LTMO Time Used
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                Balance Up
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                Balance Down
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                OT Hrs Available
+                                                                            </th>
+                                                                        </tr>
+                                                                        <tr>
+                                                                            <td style="text-align:center;">
+                                                                                @SubStraightHrs
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @(SubNoStatHrs)
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @(SubStatHrs)
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @(SubNoStatHrs * (float)1.5  + SubStatHrs * 2)
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @PayoutHrs
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @LTMOAbsHrs
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @BalanceUp
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @BalanceDn
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @OTAvail
+                                                                            </td>
+                                                                        </tr>
+                                                                    </table>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div>
+                                                <span class="text-danger">No OT Entries recorded</span>
+                                            </div>
+                                        }
+                                    }
+                                    @if (mySub.AbsCodeDesc != null && mySub.AbsCodeDesc.Contains("FLEX"))//Show Flex bank
+                                    {
+                                        int sy = (CurrentDate.Month < 9 ? (CurrentDate.Year - 1) : CurrentDate.Year);
+                                        DateTime sklStart = new DateTime(sy, 09, 1);
+                                        DateTime sklEnd = new DateTime(sy + 1, 09, 1);
+                                        List<Flex> CurrentFlex = new List<Flex>();
+                                        List<Absence> CurrentFlexAbs = new List<Absence>();
+                                        if(myFx != null)
+                                        {
+                                            foreach(Flex fx in myFx)
+                                            {
+                                                if (fx.Status.Contains("Approved") && !fx.Status.Contains("Cancel") && fx.CreateDate >= sklStart && fx.CreateDate < sklEnd)
+                                                {
+                                                    CurrentFlex.Add(fx);
+                                                }
+                                            }
+                                            sendMessage = true;
+                                            myMessage = sklStart + " " + sklEnd;
+                                        }
+                                        if(myFxAbs != null)
+                                        {
+                                            foreach(Absence fAbs in myFxAbs)
+                                            {
+                                                if (fAbs.Status.Contains("Approved") && !fAbs.Status.Contains("Cancel") && fAbs.startD >= sklStart && fAbs.endD < sklEnd)
+                                                {
+                                                    CurrentFlexAbs.Add(fAbs);
+                                                }
+                                            }
+                                        }
+
+                                        if (CurrentFlex.Count > 0)
+                                        {
+                                            float flexHrs = CurrentFlex.Sum(e => e.FlexHours);
+                                            float flexAbsHrs = 0;
+                                
+                                            if (CurrentFlexAbs.Count > 0)
+                                            {
+                                                flexAbsHrs = CurrentFlexAbs.Sum(e => e.FHours);
+                                            }
+
+                                            FlexAvail = flexHrs - flexAbsHrs;
+                                            <div class="row py-2">
+                                                <div class="col p-0">
+                                                    <div class="card">
+                                                        <div class="card-body pb-0">
+                                                            <div class="row mb-1">
+                                                                <div class="col" style="text-align: center;">
+                                                                    <h3>Approved Flex Hours @schoolYear / @(schoolYear + 1)</h3>
+                                                                </div>
+                                                            </div>
+                                                            <div class="row mb-1">
+                                                                <div class="col">
+                                                                    <table class="table">
+                                                                        <tr>
+                                                                            <th style="text-align:center;">
+                                                                                Flex Hours
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                Flex Absence Hours
+                                                                            </th>
+                                                                            <th style="text-align:center;">
+                                                                                Flex Hours Available
+                                                                            </th>
+                                                                        </tr>
+                                                                        <tr>
+                                                                            <td style="text-align:center;">
+                                                                                @flexHrs
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @flexAbsHrs
+                                                                            </td>
+                                                                            <td style="text-align:center;">
+                                                                                @FlexAvail
+                                                                            </td>
+                                                                        </tr>
+                                                                    </table>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div>
+                                                <span class="text-danger">No Flex Entries recorded</span>
+                                            </div>
+                                        }
+                                    }
+                                </Authorized>
+                            </AuthorizeView>
+                            @if (allCVACX.Count>0)
+                            {
+                                <div class="row py-2">
+                                    <div class="col p-0">
+                                        <div class="card">
+                                            <div class="card-body pb-0">
+                                                <div class="row mb-1">
+                                                    <div class="col">
+                                                        <table class="table">
+                                                            <tr>
+                                                                <th style="text-align:center;">
+                                                                    Employee ID
+                                                                </th>
+                                                                <th style="text-align:center;">
+                                                                    Employee Name
+                                                                </th>
+                                                                <th style="text-align:center;">
+                                                                    YTD Allocated
+                                                                </th>
+                                                                <th style="text-align:center;">
+                                                                    YTD Used
+                                                                </th>
+                                                                <th style="text-align:center;">
+                                                                    Available
+                                                                </th>
+                                                                <th style="text-align:center;">
+                                                                    VACX Amount
+                                                                </th>
+                                                            </tr>
+                                                            <tr>
+                                                                <td style="text-align:center;">
+                                                                    @allCVACX[0].EmployeeID
+                                                                </td>
+                                                                <td style="text-align:center;">
+                                                                    @allCVACX[0].EmpName
+                                                                </td>
+                                                                <td style="text-align:center;">
+                                                                    @allCVACX[0].Alloc
+                                                                </td>
+                                                                <td style="text-align:center;">
+                                                                    @allCVACX[0].Used
+                                                                </td>
+                                                                <td style="text-align:center;">
+                                                                    @allCVACX[0].Avail
+                                                                </td>
+                                                                <td style="text-align:center;">
+                                                                    @allCVACX[0].VACXAmount
+                                                                </td>
+                                                            </tr>
+                                                        </table>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+
+                            @if(SortedAbsence!=null && SortedAbsence.Count > 0)
+                            {
+                                <div class="row">
+                                    <div class="card">
+                                        <div class="card-body pb-0">
+                                            <div class="row">
+                                                <div class="col p-0 mb-1">
+                                                    <h2 class="card-title">Recorded Absences Collapse</h2>
+                                                </div>
+                                            </div>
+                                            <div class="row mb-1">
+                                                <td class="desktopOnlyAbs" colspan="2">
+                                                    <div class="row">
+                                                        <div class="col p-0">
+                                                            <div style="height: 320px; overflow-y: scroll;">
+                                                                @{
+                                                                    <div id="colTop"/>
+                                                                    int i = 0;
+                                                                    foreach (List<Absence> LA in SortedAbsence)
+                                                                    {
+                                                                        int myI = i;
+                                                                        if (LA.Count != 0 || myI == 0)
+                                                                        {
+                                                                            <button class="btn btn-primary" style="cursor: pointer; width:100%;" @onclick=@(() => TogDisSort(myI))>[@(DisplaySort[i] ? "-" : "+")]  @(schoolYear - i) / @(schoolYear - i + 1) Absences (@LA.Count)</button>
+                                                                            <br/>
+                                                                            if(DisplaySort[myI])
+                                                                            {
+                                                                                <table class="table table-sm" style="font-size:small;">
+                                                                                    <thead>
+                                                                                        <tr class="headerfixed">
+                                                                                            <th class="">ID</th>
+                                                                                            <th class="">Absence<br>Code</th>
+                                                                                            <th class="">Partial<br>Day</th>
+                                                                                            <th class="">Start Date</th>
+                                                                                            <th class="">End Date</th>
+                                                                                            <th class="">Absence Time</th>
+                                                                                            <th class="">Status</th>
+                                                                                            <th class=""></th>
+                                                                                        </tr>
+                                                                                    </thead>
+                                                                                    <tbody>
+                                                                                        @foreach (var abs in LA)
+                                                                                        {
+                                                                                            string rowColour = "";
+                                                                                            if (abs.Status == "Submitted" || abs.Status.Contains("Approved"))
+                                                                                            {
+                                                                                                rowColour = "goodRow";
+                                                                                            }
+                                                                                            if (abs.Status.Contains("Approval") || abs.Status.Contains("approval"))
+                                                                                            {
+                                                                                                rowColour = "midRow";
+                                                                                            }
+                                                                                            if (abs.Status.Contains("Cancel") || abs.Status == "Modified" || abs.Status == "Denied")
+                                                                                            {
+                                                                                                rowColour = "badRow";
+                                                                                            }
+                                                                                            if (abs.Status.Contains("Workflow"))
+                                                                                            {
+                                                                                                rowColour = "blandRow";
+                                                                                            }
+                                                                                            <tr>
+                                                                                                <td>@abs.AbsenceID</td>
+                                                                                                <td>@abs.AbsCode</td>
+                                                                                                <td>@abs.partTypeV</td>
+                                                                                                <td>@abs.startD.ToString("dd/MMM/yyyy")</td>
+                                                                                                <td>@abs.endD.ToString("dd/MMM/yyyy")</td>
+                                                                                                <td><b>Start: </b>@DisplayTime(abs.arrivalT)<br /><b>End: </b>@DisplayTime(abs.departT)</td>
+                                                                                                <td><span class="p-2 mt-2 badge @rowColour">@abs.Status</span></td>
+                                                                                                
+                                                                                                @if (abs.Status != "Modified" && abs.Status != "Denied" && abs.Status != "Cancel Approved")
+                                                                                                {
+                                                                                                    <td class=""><span class="badge bg-primary p-2 mt-2 me-2"><span class="oi oi-pencil" @onclick=@(() => modifyAbs(abs))></span></span></td>
+                                                                                                }
+                                                                                                else
+                                                                                                {
+                                                                                                    <td></td>
+                                                                                                }
+                                                                                            </tr>
+                                                                                        }
+                                                                                    </tbody>
+                                                                                </table>
+                                                                            }
+                                                                        }
+                                                                        i++;
+                                                                    }
+                                                                }
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                    
+                </div>
+            </div>
+            @if (showMod)
+            {
+                <ModifyAbsence oldAbs="@modAbs" OnCanMethod="@passCancel" OnClose="@showModAbs"></ModifyAbsence>
+            }
+
+        }
+
+        <style>
+            .headerfixed {
+                position: -webkit-sticky;
+                position: sticky;
+                top: 0;
+                z-index: 1;
+                background: #fff;
+            }
+            .headerfixed th{
+                padding-top: 0px;
+            }
+
+            table, th, td {
+                border-collapse: collapse;
+                background-color: white;
+            }
+
+            .blandRow {
+                background-color: #dfe6e9;
+                color: black;
+            }
+
+            .goodRow {
+                background-color: #a5d6a7;
+                color: black;
+            }
+
+            .midRow {
+                background-color: #fff59d;
+                color: black;
+            }
+
+            .badRow {
+                background-color: #ef9a9a;
+                color: black;
+            }
+
+            .tooltip-text {
+                visibility: hidden;
+                position: absolute;
+                z-index: 1;
+                width: 250px;
+                color: white;
+                background-color: #192733;
+                padding: 5px;
+            }
+
+            .hover-text:hover .tooltip-text {
+                visibility: visible;
+            }
+
+            .hover-text .tooltip-text::after {
+                content: "";
+                position: absolute;
+                top: 100%;
+                left: 50%;
+                margin-left: -5px;
+                border-width: 5px;
+                border-style: solid;
+                border-color: #192733 transparent transparent transparent;
+            }
+
+            .top {
+                top: -40px;
+                left: -55%;
+            }
+
+            .bottom {
+                top: 25px;
+                left: -50%;
+            }
+
+            .left {
+                top: -8px;
+                right: 120%;
+            }
+
+            .right {
+                top: -8px;
+                left: 120%;
+            }
+
+            .hover-text {
+                position: relative;
+                display: inline-block;
+                text-align: center;
+            }
+        </style>
+        <style media="screen and (max-width:699px)">
+            .desktopOnly {
+                display: none;
+            }
+
+            .desktopOnlyAbs {
+                display: none;
+            }
+            .frmTxt {
+                width: 300px;
+            }
+        </style>
+        <style media="screen and (min-width:700px)">
+            .desktopOnly {
+                display: block;
+            }
+
+            .desktopOnlyAbs{
+                display: inline-grid;
+            }
+
+            .frmTxt {
+                width: 400px;
+            }
+        </style>
+
+
+
+        @functions {
+            int currentCount = 0;
+        bool setDefaults = false;
+        protected async override Task OnAfterRenderAsync(bool firstRender)
+        {
+            if (firstRender)
+            {
+                mobile = await (JsRuntime.InvokeAsync<bool>("isDevice"));
+                isDevice = mobile ? "Mobile" : "Desktop";
+                firstRender = false;
+            }
+            if (isDevice == "Mobile" && myDep != null && !setDefaults)
+            {
+                if (myDep.DName.Contains("Plant"))
+                {
+                    mySub.AbsCodeDesc = "VACO+$+Vacation+$+yes";
+                }
+                else
+                {
+                    mySub.AbsCodeDesc = "ILPO+$+Illness Personal+$+no";
+                }
+                setDefaults = true;
+                this.StateHasChanged();
+            }
+            if (sendMessage)
+            {
+                await LogAsync(myMessage);
+                await LogAsync(this.myFx);
+                await LogAsync(this.myFxAbs);
+                sendMessage = false;
+            }
+        }
+
+        async Task LogAsync(object message)
+        {
+            await (JsRuntime.InvokeVoidAsync("console.log", message));
+        }
+
+        async void scrollBoy()
+        {
+            await(JsRuntime.InvokeAsync<object>("scrollBoy"));
+        }
+}
+    @code {
+            [Parameter] 
+        public string formMode { get; set; }//normal,edit,supervisor
+        [Parameter] 
+        public Absence oldAbs { get; set; }
+        string oldID;
+        [Parameter]
+        public User subEmployee { get; set; }
+        [Parameter]
+        public List<User> myUsersR { get; set; }
+        [Parameter]
+        public List<User> myUsers { get; set; }
+
+        bool showCancelReasonError = false;
+
+        bool sendNotif = true;
+
+        string formClass = "";
+
+        bool sendMessage = false;
+        object myMessage;
+
+        User user;
+        UserDepartment myDep;
+        List<UserDepartment> allDeps;
+        List<string> depGroups;
+        string fakeDep;
+
+        private bool CollapsedA = false;
+        private bool CollapsedB = false;
+
+        public string isDevice { get; set; }
+        public bool mobile { get; set; }
+
+        List<CalendarDays> OffDays = new List<CalendarDays>();
+
+        List<CVACX> allCVACX = new List<CVACX>();
+
+        List<BankBalanceModel> BBM = new List<BankBalanceModel>();
+
+        List<Administrators> Admins = new List<Administrators>();
+
+        List<AbsCodeModel> myCodes = new List<AbsCodeModel>();
+
+        List<AbsenceHRP> myHRPAbs = new List<AbsenceHRP>();
+        List<Absence> myAbs = new List<Absence>();
+
+        string selectA;
+
+        List<string> myUList = new List<string>();
+
+        Absence mySub = new Absence();
+
+        Absence modAbs;
+        bool showMod = false;
+
+        public class Administrators
+        {
+            public string Name { get; set; }
+            public string EmpID { get; set; }
+            public string email { get; set; }
+        }
+
+        DateTime SortingSeedDate = new DateTime(2021, 9, 1);//Sept 1, 2021
+        DateTime CurrentDate = DateTime.Now;
+        int schoolYear;
+        List<bool> DisplaySort = new List<bool>();
+        List<List<Absence>> SortedAbsence = new List<List<Absence>>();
+
+        List<Flex> myFx = new List<Flex>();
+        List<Absence> myFxAbs = new List<Absence>();
+
+        List<Overtime> myOT = new List<Overtime>();
+        List<Absence> myOTAbs = new List<Absence>();
+
+        Absence UsedPD;
+        bool PDAvail = false;
+
+        List<ARTUser> allUsers = new List<ARTUser>();
+        ARTUser myUser;
+
+        float OTAvail;
+        float FlexAvail;
+        bool FXEX;
+        bool OTEX;
+
+        protected override async Task OnInitializedAsync()
+        {
+            calcLastPay();
+
+            OTAvail = 0;
+            FlexAvail = 0;
+            FXEX = false;
+            OTEX = false;
+            //*************************************************/
+            /*var GetEv = await calSer.GetEventAsync("11090");
+            if(GetEv!=null && GetEv.Id != null)
+            {
+                await calSer.DeleteEventAsync(GetEv.Id);
+                }*/
+
+            try
+            {
+                //var myCalendars = (await GraphServiceClient.Me.Calendars.Request().GetAsync()).ToList();
+                if(formMode == "supervisor")
+                {
+                    user = subEmployee;
+                }
+                else
+                {
+                    user = await GraphServiceClient.Me.Request().Select(e => new
+                    {
+                        e.Department,
+                        e.OfficeLocation,
+                        e.JobTitle,
+                        e.UserPrincipalName,
+                        e.Mail,
+                        e.GivenName,
+                        e.DisplayName,
+                        e.Surname,
+                        e.MobilePhone,
+                        e.Id,
+                        e.EmployeeId
+                    }).GetAsync();
+                }
+
+
+
+
+
+                List<string> PlantAdmin;
+                allDeps = (await sqlSer.GetDeps()).ToList();
+                allUsers = (await sqlSer.GetArtUsers()).ToList();
+                myUser = allUsers.FirstOrDefault(o => o.empId == user.EmployeeId);
+
+                depGroups = new List<string>();
+                foreach (UserDepartment d in allDeps)
+                {
+                    if(d.DNoG != 1)
+                    {
+                        depGroups.Add(d.DGID);
+                    }
+                    else
+                    {
+                        if (d.DName == "Plant: OPT Staff")
+                        {
+                            PlantAdmin = d.DGID.Split("$$").ToList();
+                            if (PlantAdmin.Contains(user.JobTitle))
+                            {
+                                myDep = d;
+                                break;
+                            }
+                        }
+                        else if (d.DName == "Plant: non union")
+                        {
+                            PlantAdmin = d.DGID.Split("$$").ToList();
+                            if (PlantAdmin.Contains(user.JobTitle))
+                            {
+                                myDep = d;
+                                break;
+                            }
+                        }
+                        else if (d.DName == "Plant: Admin")
+                        {
+                            PlantAdmin = d.DGID.Split("$$").ToList();
+                            if (PlantAdmin.Contains(user.JobTitle))
+                            {
+                                myDep = d;
+                            }
+                        }
+                    }
+                }
+
+                if(myDep == null)
+                {
+                    var resultG = await (GraphServiceClient.Me.CheckMemberGroups(depGroups).Request().PostAsync());
+                    string myGroupID = resultG.CurrentPage[0];
+
+                    foreach (UserDepartment n in allDeps)
+                    {
+                        if (n.DGID == myGroupID)
+                        //if (n.DName == "Plant: Custodians")
+                        {
+                            myDep = n;
+                        }
+                    }
+                }
+
+                if(oldAbs != null)
+                {
+                    mySub = oldAbs;
+                    oldID = oldAbs.AbsenceID;
+                }
+                else
+                {
+                    mySub.shiftStart = "08:30:00";
+                    mySub.arrivalT = "08:30:00";//Absence Start Time
+                    mySub.departT = "16:00:00";//Absence End Time
+                    mySub.startD = DateTime.Now.Date;
+                    mySub.endD = DateTime.Now.Date;
+                    mySub.pDate = DateTime.Now.Date;
+                    mySub.PartialD = false;
+                    mySub.partTypeV = "No";
+                    mySub.LTMOHours = 0;
+                    mySub.FHours = 0;
+                }
+
+                var credentials = new ClientSecretCredential(
+                    config["AzureAD:TenantId"],
+                    config["AzureAD:ClientId"],
+                    config["AzureAD:ClientSecret"],
+                    new TokenCredentialOptions { AuthorityHost = AzureAuthorityHosts.AzurePublicCloud });
+
+                GraphServiceClient GSC = new GraphServiceClient(credentials);
+
+
+                //fakeDep = myDep.DName + "$$" + myDep.DGID;
+
+                var result = await GSC.Users.Request().Filter("JobTitle in ('Manager of ICT Services/CIO', 'ICT Service Desk Supervisor', 'Student Information System Supervisor', 'Assistant Manager of ICT Services')").Select(e => new
+                {
+                    e.DisplayName,
+                    e.EmployeeId,
+                    e.UserPrincipalName
+                }).GetAsync();
+
+
+                foreach(var r in result)
+                {
+                    Administrators myA = new Administrators();
+                    myA.EmpID = r.EmployeeId;
+                    myA.Name = r.DisplayName;
+                    myA.email = r.UserPrincipalName;
+                    Admins.Add(myA);
+                }
+
+                myUList.Add(user.EmployeeId);
+
+                mySub.EmployeeID = user.EmployeeId;
+                mySub.EmployeeMail = user.UserPrincipalName;
+                mySub.EmpName = user.DisplayName;
+
+                OffDays = (await sqlSer.GetOffDays()).ToList();
+                allCVACX = (await sqlSer.GetVACX(user.EmployeeId)).ToList();
+                myCodes = (await sqlSer.GetAbsCodes()).ToList();
+                myHRPAbs = (await sqlSer.GetHRPAbsence(user.EmployeeId)).ToList();
+                myAbs = (await sqlSer.GetAbsence(user.EmployeeId)).ToList();
+
+
+                myFx = (await sqlSer.GetEmpFlex(user.EmployeeId)).ToList();
+                myFxAbs = (await sqlSer.GetFlexAbs(user.EmployeeId)).ToList();
+                Console.WriteLine(myFx.Count + " Flex entries.");
+                sendMessage = true;
+myMessage = (myMessage?.ToString() ?? string.Empty) + myFx.Count + " Flex entries. ";
+
+                myOT = (await sqlSer.GetOT(user.EmployeeId)).ToList();
+                myOTAbs = (await sqlSer.GetRecentLTMO(user.EmployeeId)).ToList();
+
+                myAbs = myAbs.OrderByDescending(o => o.startD).ToList();
+                myFx = myFx.OrderByDescending(o => o.CreateDate).ToList();
+                myOT = myOT.OrderByDescending(o => o.OTDate).ToList();
+                //Sort My Abs for Display
+                bool myloop = true;
+                DateTime rangeStart = SortingSeedDate;
+                if (myAbs == null || myAbs.Count == 0)
+                {
+                    myloop = false;
+                    schoolYear = (CurrentDate.Month < 9 ? (CurrentDate.Year - 1) : CurrentDate.Year);
+                }
+                while (myloop)
+                {
+                    List<Absence> filterAbs = new List<Absence>();
+
+                    foreach(Absence ab in myAbs)
+                    {
+                        if(ab.startD>= rangeStart && ab.startD < rangeStart.AddYears(1))
+                        {
+                            filterAbs.Add(ab);
+                        }
+                    }
+
+                    DisplaySort.Add(false);
+                    SortedAbsence.Add(filterAbs);
+                    //Increment Range Start and Check if it is greater than current date for exit condition
+                    rangeStart = rangeStart.AddYears(1);
+                    if (rangeStart > CurrentDate && myAbs[0].startD < rangeStart)
+                    {
+                        schoolYear = rangeStart.Year - 1;
+                        myloop = false;
+                    }
+                }
+
+                if(myAbs != null && myAbs.Count != 0)
+                {
+                    DisplaySort[0] = true;
+                    SortedAbsence.Reverse();//Make the most recent Year sorted to the top.
+                    PDAvail = HasPD(SortedAbsence[0], (myUser.UnionG != null && !myUser.UnionG.Contains("NON-UNION")));
+                }
+
+                if(oldAbs!=null)
+                {
+                    var matchingCode = myCodes.FirstOrDefault(c =>
+                        myDep.DName.Contains(c.Department) &&
+                        c.Code == mySub.AbsCode);
+
+                    if (matchingCode != null)
+                    {
+                        mySub.AbsCodeDesc = $"{matchingCode.Code}+$+{matchingCode.Descript}+$+{matchingCode.Approval}";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(ex.ToString());
+                sendMessage = true;
+                myMessage = ex;
+                ConsentHandler.HandleException(ex);
+            }
+            BBM = (await sqlSer.GetBalance(myUList)).ToList();
+            sendMessage = true;
+            myMessage += "Finished Init";
+            this.StateHasChanged();
+        }
+
+        private void TogDisSort(int i)
+        {
+            if(DisplaySort!=null && DisplaySort.Count > i)
+            {
+                bool tempb = DisplaySort[i];
+                DisplaySort = DisplaySort.Select(c => { c = false; return c; }).ToList();
+                DisplaySort[i] = !tempb;
+                scrollBoy();
+            }
+        }
+
+            DateTime LastPayDay;
+            DateTime RefDate = new DateTime(2023,4,28);//Reference pay date
+            DateTime todayRef;
+
+        public void calcLastPay()
+        {
+            todayRef = DateTime.Now;
+            int daysSinceRef =(int) (todayRef - RefDate).TotalDays;
+            int daysSincePay = daysSinceRef % 14;
+            LastPayDay = todayRef.Date.AddDays(-1 * daysSincePay);
+        }
+
+            string SupMail = "";
+
+        private async void OnSubmit()
+        {
+            if(formMode == "normal")
+            {
+                string eSubject = "";
+                Absence tempAbs = mySub;
+                OTEX = false;
+                FXEX = false;
+                //mySub.SupervisorID = mySub.SupervisorID.Split("+$+")[0];
+                mySub.AbsCode = mySub.AbsCodeDesc.Split("+$+")[0];
+
+                if (mySub.AbsCodeDesc.Split("+$+")[2] == "yes")
+                {
+                    mySub.Status = "Requires Approval";
+                }
+                else
+                {
+                    mySub.Status = "Submitted";
+                }
+
+                mySub.AbsCodeDesc = mySub.AbsCodeDesc.Split("+$+")[1];
+
+                if (mySub.partTypeV != "No")
+                {
+                    List<string> HalfDay = new List<string> { "AM", "PM" };
+                    switch(mySub.partTypeV) 
+                    {
+                      case "AM":
+                        mySub.arrivalT = "08:30:00";
+                        mySub.departT = "12:00:00";
+                        break;
+                      case "PM":
+                        mySub.arrivalT = "12:30:00";
+                        mySub.departT = "16:00:00";
+                        break;
+                      default:
+                        // code block
+                        break;
+                    }
+                    mySub.pDate = mySub.pDate.Date;
+                    mySub.startD = mySub.pDate;
+                    mySub.endD = mySub.pDate;
+                    mySub.partial = 1;
+                    //Half Day uses 3.5 LTMO/Flex Hours Other Partial Day LTMO/Flex hours entered Manually
+                    mySub.LTMOHours = (mySub.AbsCode == "LTMO" ? (HalfDay.Contains(mySub.partTypeV) ? (float)3.5 : mySub.LTMOHours) : 0);
+                    mySub.FHours = (mySub.AbsCode == "FLEX" ? (HalfDay.Contains(mySub.partTypeV) ? (float)3.5 : mySub.FHours) : 0);
+
+                    if(mySub.AbsCode.Contains("LTMO") && mySub.LTMOHours > OTAvail && !myDep.DName.Contains("Plant"))
+                    {
+                        OTEX = true;
+                        mySub = tempAbs;
+                        return;
+                    }
+                    if(mySub.AbsCode.Contains("FLEX") && mySub.FHours > FlexAvail && !myDep.DName.Contains("Plant"))
+                    {
+                        FXEX = true;
+                        mySub = tempAbs;
+                        return;
+                    }
+
+                    mySub.AbsenceID = sqlSer.CreateAbsencePart(mySub.EmployeeID, mySub.EmpName, user.OfficeLocation, mySub.SupervisorID, mySub.AbsCode, mySub.partial.ToString(), mySub.pDate.Date, mySub.shiftStart, mySub.arrivalT, mySub.departT, mySub.Status, mySub.AbsCodeDesc, mySub.Reason, user.UserPrincipalName, DateTime.Now, "", myDep.DName, mySub.partTypeV, mySub.LTMOHours, mySub.FHours).ToString();
+
+
+                    if (mySub.Status == "Submitted")
+                    {
+                        //await calSer.CreateEventAsync("Test", mySub.startD, mySub.endD.AddDays(1), mySub.AbsenceID);
+                    }
+                    if (mySub.pDate < LastPayDay)
+                    {
+                        if (myDep.DSupTwo != null && myDep.DSupTwo != "")
+                        {
+                            await sendMail("ART Absence Submitted Late: " + user.DisplayName + " " + mySub.AbsenceID, user.Mail, myDep.DAssist + "," + myDep.DSup + "," + myDep.DSupTwo);
+                        }
+                        else
+                        {
+                            await sendMail("ART Absence Submitted Late: " + user.DisplayName + " " + mySub.AbsenceID, user.Mail, myDep.DAssist + "," + myDep.DSup);
+                        }
+                    }
+                    else
+                    {
+                        string EmailSub = "";
+                        if (mySub.Status == "Submitted")
+                        {
+                            EmailSub = "(ART) Employee Absence Notice: " + user.DisplayName + " " + mySub.AbsenceID;
+                        }
+                        else
+                        {
+                            EmailSub = "(ART) Employee Absence Requires Approval: " + user.DisplayName + " " + mySub.AbsenceID;
+                        }
+                        if (myDep.DSupTwo != null && myDep.DSupTwo != "")
+                        {
+                            if (myDep.DName.Contains("Plant"))
+                            {
+                                await sendMail(EmailSub, user.Mail, myDep.DSup + "," + myDep.DSupTwo);
+                            }
+                            else
+                            {
+                                await sendMail(EmailSub, user.Mail, myDep.DAssist + "," + myDep.DSup + "," + myDep.DSupTwo);
+                            }
+                        }
+                        else
+                        {
+                            if (myDep.DName.Contains("Plant"))
+                            {
+                                await sendMail(EmailSub, user.Mail, myDep.DSup);
+                            }
+                            else
+                            {
+                                await sendMail(EmailSub, user.Mail, myDep.DAssist + "," + myDep.DSup);
+                            }
+                        }
+                    }
+                }
+                else/*Full Day Absences*/
+                {
+                    CalendarDays cd = new CalendarDays();
+                    mySub.startD = mySub.startD.Date;
+                    mySub.endD = mySub.endD.Date;
+                    int numDays = 0;
+                    numDays = (mySub.endD - mySub.startD).Days + 1;
+                    numDays = numDays - cd.DaysInRange(mySub.startD, mySub.endD, OffDays);
+                    mySub.shiftStart = "8:30 AM";
+                    mySub.partial = 0;
+                    mySub.LTMOHours = mySub.AbsCode == "LTMO" ? (numDays * 7) : 0;
+                    mySub.FHours = mySub.AbsCode == "FLEX" ? (numDays * 7) : 0;
+
+                    if(mySub.AbsCode.Contains("LTMO") && mySub.LTMOHours > OTAvail && !myDep.DName.Contains("Plant"))
+                    {
+                        OTEX = true;
+                        mySub = tempAbs;
+                        return;
+                    }
+                    if(mySub.AbsCode.Contains("FLEX") && mySub.FHours > FlexAvail && !myDep.DName.Contains("Plant"))
+                    {
+                        FXEX = true;
+                        mySub = tempAbs;
+                        return;
+                    }
+
+                    mySub.AbsenceID = sqlSer.CreateAbsenceFull(mySub.EmployeeID, mySub.EmpName, user.OfficeLocation, mySub.SupervisorID, mySub.AbsCode, mySub.partial.ToString(), mySub.startD.Date, mySub.endD.Date, mySub.Status, mySub.AbsCodeDesc, mySub.Reason, user.UserPrincipalName, DateTime.Now, "", myDep.DName, mySub.LTMOHours, mySub.FHours).ToString();
+                    if (mySub.startD < LastPayDay)
+                    {
+                        if (myDep.DSupTwo != null && myDep.DSupTwo != "")
+                        {
+                            await sendMail("ART Absence Submitted Late: " + user.DisplayName + " " + mySub.AbsenceID, user.Mail, myDep.DAssist + "," + myDep.DSup + "," + myDep.DSupTwo);
+                        }
+                        else
+                        {
+                            await sendMail("ART Absence Submitted Late: " + user.DisplayName + " " + mySub.AbsenceID, user.Mail, myDep.DAssist + "," + myDep.DSup);
+                        }
+                    }
+                    else
+                    {
+                        string EmailSub = "";
+                        if (mySub.Status == "Submitted")
+                        {
+                            EmailSub = "(ART) Employee Absence Notice: " + user.DisplayName + " " + mySub.AbsenceID;
+                        }
+                        else
+                        {
+                            EmailSub = "(ART) Employee Absence Requires Approval: " + user.DisplayName + " " + mySub.AbsenceID;
+                        }
+                        if (myDep.DSupTwo != null && myDep.DSupTwo != "")
+                        {
+                            if (myDep.DName.Contains("Plant"))
+                            {
+                                await sendMail(EmailSub, user.Mail, myDep.DSup + "," + myDep.DSupTwo);
+                            }
+                            else
+                            {
+                                await sendMail(EmailSub, user.Mail, myDep.DAssist + "," + myDep.DSup + "," + myDep.DSupTwo);
+                            }
+                        }
+                        else
+                        {
+                            if (myDep.DName.Contains("Plant"))
+                            {
+                                await sendMail(EmailSub, user.Mail, myDep.DSup);
+                            }
+                            else
+                            {
+                                await sendMail(EmailSub, user.Mail, myDep.DAssist + "," + myDep.DSup);
+                            }
+                        }
+                    }
+                }
+                if (mySub.Status == "Submitted" && myDep.DName == "ICT")
+                {
+                    switch (mySub.partTypeV)
+                    {
+                        case "No":
+                            eSubject = eSubject + ("Full day: ");
+                            eSubject = eSubject + (mySub.EmpName[0]) + ((". " + mySub.EmpName.Split(" ")[1])) + ($" - {(mySub.AbsCode.Contains("VAC") ? "VAC" : "OoO")}");
+                            break;
+                        case "AM":
+                            eSubject = eSubject + ("1/2 day morning: ");
+                            eSubject = eSubject + (mySub.EmpName[0]) + ((". " + mySub.EmpName.Split(" ")[1])) + ($" - {(mySub.AbsCode.Contains("VAC") ? "VAC" : "OoO")}");
+                            eSubject = eSubject + (" am");
+                            break;
+                        case "PM":
+                            eSubject = eSubject + ("1/2 day afternoon: ");
+                            eSubject = eSubject + (mySub.EmpName[0]) + ((". " + mySub.EmpName.Split(" ")[1])) + ($" - {(mySub.AbsCode.Contains("VAC") ? "VAC" : "OoO")}");
+                            eSubject = eSubject + (" pm");
+                            break;
+                        case "< or >":
+                            eSubject = eSubject + ("Partial day: ");
+                            eSubject = eSubject + (mySub.EmpName[0]) + ((". " + mySub.EmpName.Split(" ")[1])) + ($" - {(mySub.AbsCode.Contains("VAC") ? "VAC" : "OoO")}");
+                            eSubject = eSubject + ($" {((mySub.arrivalT != null && mySub.arrivalT != "") ? ("in " + mySub.arrivalT) : "")}");
+                            eSubject = eSubject + ($" {((mySub.departT != null && mySub.departT != "") ? ("out " + mySub.departT) : "")}");
+                            break;
+                        default:
+                            break;
+                    }
+                    //await calSer.CreateEventAsync(eSubject, mySub.startD, mySub.endD.AddDays(1), mySub.AbsenceID);
+                }
+            }
+            else if(formMode == "edit")
+            {
+                mySub.AbsCode = mySub.AbsCodeDesc.Split("+$+")[0];
+
+                mySub.Status = "Modified Requires Approval";
+
+                mySub.AbsCodeDesc = mySub.AbsCodeDesc.Split("+$+")[1];
+
+                if (mySub.partTypeV != "No")
+                {
+                    mySub.partial = 1;
+                    mySub.LTMOHours = mySub.AbsCode == "LTMO" ? mySub.LTMOHours : 0;
+                    mySub.FHours = mySub.AbsCode == "FLEX" ? mySub.FHours : 0;
+                    mySub.AbsenceID = (sqlSer.CreateAbsencePart(mySub.EmployeeID, mySub.EmpName, mySub.EmployeeLoc, mySub.SupervisorID, mySub.AbsCode, mySub.partial.ToString(), mySub.pDate.Date, mySub.shiftStart, mySub.arrivalT, mySub.departT, mySub.Status, mySub.AbsCodeDesc, mySub.Reason, mySub.EmployeeMail, DateTime.Now, "Modified from: " + oldID, mySub.Department, mySub.partTypeV, mySub.LTMOHours, mySub.FHours)).ToString();
+                    
+                }
+                else
+                {
+                    mySub.partial = 0;
+                    mySub.LTMOHours = mySub.AbsCode.Contains("LTM0") ? mySub.LTMOHours : 0;
+                    mySub.FHours = mySub.AbsCode.Contains("FLEX") ? mySub.FHours : 0;
+                    mySub.AbsenceID = (sqlSer.CreateAbsenceFull(mySub.EmployeeID, mySub.EmpName, mySub.EmployeeLoc, mySub.SupervisorID, mySub.AbsCode, mySub.partial.ToString(), mySub.startD.Date, mySub.endD.Date, mySub.Status, mySub.AbsCodeDesc, mySub.Reason, mySub.EmployeeMail, DateTime.Now, "Modified from: " + oldID, mySub.Department, mySub.LTMOHours, mySub.FHours)).ToString();
+                    
+                }
+                string EmailSub = "(ART) Employee Absence Modification Requires Approval: " + user.DisplayName + " " + mySub.AbsenceID;
+                if (myDep.DSupTwo != null && myDep.DSupTwo != "")
+                {
+                    if (myDep.DName.Contains("Plant"))
+                    {
+                        await sendMail(EmailSub, user.Mail, myDep.DSup + "," + myDep.DSupTwo);
+                    }
+                    else
+                    {
+                        await sendMail(EmailSub, user.Mail, myDep.DAssist + "," + myDep.DSup + "," + myDep.DSupTwo);
+                    }
+                }
+                else
+                {
+                    if (myDep.DName.Contains("Plant"))
+                    {
+                        await sendMail(EmailSub, user.Mail, myDep.DSup);
+                    }
+                    else
+                    {
+                        await sendMail(EmailSub, user.Mail, myDep.DAssist + "," + myDep.DSup);
+                    }
+                }
+                await sqlSer.updateAbsence("Notes", "Modified to: " + mySub.AbsenceID, oldID);
+                await sqlSer.updateAbsence("Status", "Modified", oldID);
+
+                this.StateHasChanged();
+                _navigationManager.NavigateTo("", true);
+            }
+            else if(formMode == "supervisor")
+            {
+                string officeLoc = "";
+                if (subEmployee.EmployeeId != null)
+                {
+                    foreach (var u in myUsers)
+                    {
+                        if (u.EmployeeId == subEmployee.EmployeeId)
+                        {
+                            mySub.EmployeeID = u.EmployeeId;
+                            mySub.EmpName = u.DisplayName;
+                            mySub.EmployeeMail = u.UserPrincipalName;
+                            officeLoc = u.OfficeLocation;
+                        }
+                    }
+                    foreach (var u in myUsersR)
+                    {
+                        if (u.EmployeeId == subEmployee.EmployeeId)
+                        {
+                            mySub.EmployeeID = u.EmployeeId;
+                            mySub.EmpName = u.DisplayName;
+                            mySub.EmployeeMail = u.UserPrincipalName;
+                            officeLoc = u.OfficeLocation;
+                        }
+                    }
+
+                    mySub.AbsCode = mySub.AbsCodeDesc.Split("+$+")[0];
+
+                    mySub.Status = "Submitted";
+
+                    mySub.AbsCodeDesc = mySub.AbsCodeDesc.Split("+$+")[1];
+
+                    if (mySub.partTypeV != "No")
+                    {
+                        switch (mySub.partTypeV)
+                        {
+                            case "AM":
+                                mySub.arrivalT = "08:30:00";
+                                mySub.departT = "12:00:00";
+                                break;
+                            case "PM":
+                                mySub.arrivalT = "12:30:00";
+                                mySub.departT = "16:00:00";
+                                break;
+                        }
+                        mySub.pDate = mySub.pDate.Date;
+                        mySub.startD = mySub.pDate;
+                        mySub.endD = mySub.pDate;
+                        mySub.partial = 1;
+                        mySub.LTMOHours = mySub.AbsCode == "LTMO" ? mySub.LTMOHours : 0;
+                        mySub.FHours = mySub.AbsCode == "FLEX" ? mySub.FHours : 0;
+                        mySub.AbsenceID = sqlSer.CreateAbsencePart(mySub.EmployeeID, mySub.EmpName, officeLoc, mySub.SupervisorID, mySub.AbsCode, mySub.partial.ToString(), mySub.pDate.Date, mySub.shiftStart, mySub.arrivalT, mySub.departT, mySub.Status, mySub.AbsCodeDesc, mySub.Reason, mySub.EmployeeMail, DateTime.Now, "", myDep.DName, mySub.partTypeV, mySub.LTMOHours, mySub.FHours).ToString();
+
+                    }
+                    else
+                    {
+                        mySub.startD = mySub.startD.Date;
+                        mySub.endD = mySub.endD.Date;
+                        mySub.shiftStart = "08:30:00";
+                        mySub.partial = 0;
+                        mySub.LTMOHours = mySub.AbsCode == "LTM0" ? mySub.LTMOHours : 0;
+                        mySub.FHours = mySub.AbsCode == "FLEX" ? mySub.FHours : 0;
+                        mySub.AbsenceID = sqlSer.CreateAbsenceFull(mySub.EmployeeID, mySub.EmpName, officeLoc, mySub.SupervisorID, mySub.AbsCode, mySub.partial.ToString(), mySub.startD.Date, mySub.endD.Date, mySub.Status, mySub.AbsCodeDesc, mySub.Reason, mySub.EmployeeMail, DateTime.Now, "", myDep.DName, mySub.LTMOHours, mySub.FHours).ToString();
+
+                    }
+
+                    if (sendNotif)
+                    {
+                        string body = @"<div>
+                            <h1> " + mySub.EmpName + @"Absence Submitted by Supervisor</h1>
+                            <div> Absence ID: " + mySub.AbsenceID + @"</div>
+                            <div> Absence Code: " + mySub.AbsCode + @"</div>
+                            <div> Absence Reason: " + mySub.Reason + @"</div>
+                            <div> Partial Type: " + mySub.partTypeV + @"</div>
+                            <div> Start Date: " + mySub.startD.Date.ToString("yyyy/MM/dd") + @"</div>
+                            <div> End Date: " + mySub.endD.Date.ToString("yyyy/MM/dd") + @"</div>
+                            <div> Shift Start: " + DisplayTime(mySub.shiftStart) + @"</div>
+                            <div> Absence Start Time: " + DisplayTime(mySub.arrivalT) + @"</div>
+                            <div> Absence End Time: " + DisplayTime(mySub.departT) + @"</div>
+                            <div> Status: " + mySub.Status + @"</div>
+                            <div> Notes: " + mySub.aNotes + @"</div>
+                        </div>";
+                        if (!_navigationManager.Uri.Contains("localhost") && !_navigationManager.Uri.Contains("sbx"))
+                        {
+                            await sendMail(body, "ART Absence Submitted by Supervisor: " + user.DisplayName + " " + mySub.AbsenceID, mySub.EmployeeMail);
+                        }
+                    }
+
+                    this.StateHasChanged();
+                    _navigationManager.NavigateTo("absadmin", true);
+                }
+            }
+            
+        }
+
+        public async Task sendMail(string subject, string email, string cc)
+        {
+            /*Production Supervisor email: ictadminteam_rg@bwdsb.on.ca*/
+            /*ICT Assistant email: ictassistant@bwdsb.on.ca*/
+            string partVal = "";
+            switch (mySub.partTypeV)
+            {
+                case "No":
+                    partVal = "Full Absence";
+                    break;
+                case "AM":
+                    partVal = "Half Day (Morning Absence)";
+                    break;
+                case "PM":
+                    partVal = "Half Day (Afternoon Absence)";
+                    break;
+                case "< or >":
+                    partVal = "Other Partial Day Absence";
+                    break;
+                default:
+                    break;
+            }
+
+            string body = @"<div>
+                    <h1>" + mySub.EmpName + @" Absence Information</h1>
+                    <div> Absence ID: " + mySub.AbsenceID + @"</div>
+                    <div> Absence Code: " + mySub.AbsCode + " = " + mySub.AbsCodeDesc + @"</div>
+                    <div> Partial Type: " + mySub.partTypeV + " = " + partVal + @"</div>
+                    <div> Start Date: " + mySub.startD.Date.ToString("yyyy/MM/dd") + @"</div>
+                    <div> End Date: " + mySub.endD.Date.ToString("yyyy/MM/dd") + @"</div>
+                    <div> Shift Start: " + (mySub.shiftStart ?? "") + @"</div>
+                    <div> Absence Start Time: " + (mySub.arrivalT ?? "") + @"</div>
+                    <div> Absence End Time: " + (mySub.departT ?? "") + @"</div>
+                    <div> Status: " + mySub.Status + @"</div>
+                    <div> Notes: " + mySub.aNotes + @"</div>
+                    <br/>
+                    <div> Description: " + mySub.Reason + @"</div>
+                </div>";
+
+            @if(formMode == "edit")
+            {
+                body += @"<div>
+                    <div> Old Absence ID: " + oldAbs.AbsenceID + @"</div>
+                </div>";
+            }
+
+            if (!_navigationManager.Uri.Contains("localhost") && !_navigationManager.Uri.Contains("sbx"))
+            {
+                mailSer.SendEmailAsync(email, cc, subject, body);
+            }
+            if (_navigationManager.Uri.Contains("localhost"))
+            {
+                mailSer.SendEmailAsync(user.Mail, user.Mail, subject, body);
+            }
+            this.StateHasChanged();
+            _navigationManager.NavigateTo("", true);
+        }
+
+        public async Task sendMail(string bod, string subject, string email, string cc)
+        {
+            if (!_navigationManager.Uri.Contains("localhost") && !_navigationManager.Uri.Contains("sbx"))
+            {
+                mailSer.SendEmailAsync(email, cc, subject, bod);
+            }
+            if (_navigationManager.Uri.Contains("localhost"))
+            {
+                mailSer.SendEmailAsync(user.Mail, user.Mail, subject, bod);
+            }
+            this.StateHasChanged();
+            _navigationManager.NavigateTo("", true);
+        }
+
+        public async Task cancelAbs(Absence abs, string res, string empMail)
+        {
+            string body = @"<div>
+                <h1>" + mySub.EmpName + @" Absence Cancelation Approval Required </h1>
+                <div> Absence ID: " + abs.AbsenceID + @"</div>
+                <div> Absence Code: " + abs.AbsCode + @"</div>
+                <div> Partial Type: " + abs.partTypeV + @"</div>
+                <div> Start Date: " + abs.startD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> End Date: " + abs.endD.Date.ToString("yyyy/MM/dd") + @"</div>
+                <div> Shift Start: " + (abs.shiftStart ?? "") + @"</div>
+                <div> Absence Start Time: " + (abs.arrivalT ?? "") + @"</div>
+                <div> Absence End Time: " + (abs.departT ?? "") + @"</div>
+                <div> Status: " + abs.Status + @"</div>
+                <div> Notes: " + abs.aNotes + @"</div>
+            </div>";
+            await sqlSer.updateAbsence("Status", "Cancel Requires Approval", abs.AbsenceID);
+            await sqlSer.updateAbsence("CancelDate", DateTime.Now.ToString(), abs.AbsenceID);
+            await sqlSer.updateAbsence("CancelReason", res, abs.AbsenceID);
+            //email ictadmin and ictassistant
+            await sendMail(body, "ART Absence Cancelation Approval Required: " + user.DisplayName + " " + abs.AbsenceID, user.Mail, myDep.DAssist + "," + myDep.DSup);
+        }
+
+        public async Task passCancel(Absence ab)
+        {
+            if (string.IsNullOrWhiteSpace(ab.canReason))
+            {
+                showCancelReasonError = true;
+                return;
+            }
+
+            showCancelReasonError = false;
+            mySub.AbsCode = mySub.AbsCodeDesc.Split("+$+")[0];
+            mySub.AbsCodeDesc = mySub.AbsCodeDesc.Split("+$+")[1];
+
+            await cancelAbs(ab, ab.canReason, ab.EmployeeMail);
+            this.StateHasChanged();
+            _navigationManager.NavigateTo("", true);
+        }
+
+        public void modifyAbs(Absence mAbs)
+        {
+            modAbs = mAbs;
+            showModAbs();
+        }
+
+        public void showModAbs()
+        {
+            showMod = !showMod;
+            if (!showMod)
+            {
+                this.StateHasChanged();
+                _navigationManager.NavigateTo("", true);
+            }
+        }
+
+        public void FakeDepartment(string s)
+        {
+            fakeDep = s;
+            myDep.DName = fakeDep.Split("$$")[0];
+            myDep.DGID = fakeDep.Split("$$")[1];
+        }
+
+        private void startChange(DateTime d)
+        {
+            mySub.startD = d;
+            if (d > mySub.endD)
+            {
+                mySub.endD = d;
+            }
+            mySub.startD = d;
+        }
+
+        public bool HasPD(List<Absence> absences, bool isUnion)
+        {
+            if (isUnion)
+            {
+                DateTime lastSept;
+                int curYear = DateTime.Now.Year;
+                int curMonth = DateTime.Now.Month;
+
+                if(curMonth < 9)
+                {
+                    lastSept = new DateTime(curYear - 1, 9, 1);
+                }
+                else
+                {
+                    lastSept = new DateTime(curYear, 9, 1);
+                }
+
+                var item = absences.FirstOrDefault(o => o.AbsCode == "PDSO" && (o.Status == "Modification Approved" || o.Status == "Approved"));//Most recent PDSO entry
+                if(item != null)
+                {
+                    if(item.startD >= lastSept)//If most recent PDSO is after the most recent Sept 1st (Current School year)
+                    {
+                        UsedPD = item;
+                        return false;
+                    }
+                    else
+                    {
+                        return true;
+                    }
+                }
+                else
+                {
+                    return true;
+                }
+            }
+            return false;//Non-Union has no Personal Days
+        }
+
+        private static string DisplayTime(string? myTime)
+        {
+            if (string.IsNullOrWhiteSpace(myTime))
+            {
+                return myTime ?? string.Empty;
+            }
+
+            return TimeOnly.TryParse(
+            myTime,
+            CultureInfo.CurrentCulture,
+            DateTimeStyles.AllowWhiteSpaces,
+            out var parsedTime)
+            ? parsedTime.ToString("hh:mm tt", CultureInfo.CurrentCulture)
+            : myTime;
+        }
+    }
+
+    </Authorized>
+</AuthorizeView>

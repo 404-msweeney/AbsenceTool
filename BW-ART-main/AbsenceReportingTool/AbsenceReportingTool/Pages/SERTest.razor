@@ -1,0 +1,29 @@
+﻿@* Provides an authorized page for SER-related testing. *@
+@page "/SER"
+
+@using Microsoft.Identity.Web
+@using Microsoft.Graph
+@using System.Xml
+@using AbsenceReportingTool.Data.Models
+@using Azure.Identity;
+
+@inject AbsenceReportingTool.Data.AccessService.SQLService sqlSer
+@inject AbsenceReportingTool.Data.AccessService.IMailService mailSer
+@inject AbsenceReportingTool.Data.AccessService.ICalendarService calSer
+@inject Microsoft.Graph.GraphServiceClient GraphServiceClient
+@inject MicrosoftIdentityConsentAndConditionalAccessHandler ConsentHandler
+@inject Microsoft.Extensions.Configuration.IConfiguration config
+@inject NavigationManager _navigationManager
+@inject IJSRuntime JsRuntime;
+
+<AuthorizeView Context="top">
+    <Authorized>
+        <h1>SER Test Page</h1>
+
+
+        @code {
+
+        }
+
+    </Authorized>
+</AuthorizeView>

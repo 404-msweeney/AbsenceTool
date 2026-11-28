@@ -1,0 +1,944 @@
+﻿@* Allows authorized users to submit and manage overtime entries. *@
+@page "/OT"
+@page "/OT/{Impersonator}"
+
+@using Microsoft.Identity.Web
+@using Microsoft.Graph
+@using System.Xml
+@using AbsenceReportingTool.Data.Models
+@using Azure.Identity;
+
+@inject AbsenceReportingTool.Data.AccessService.SQLService sqlSer
+@inject AbsenceReportingTool.Data.AccessService.IMailService mailSer
+@inject AbsenceReportingTool.Data.AccessService.ICalendarService calSer
+@inject Microsoft.Graph.GraphServiceClient GraphServiceClient
+@inject MicrosoftIdentityConsentAndConditionalAccessHandler ConsentHandler
+@inject Microsoft.Extensions.Configuration.IConfiguration config
+@inject NavigationManager _navigationManager
+@inject IJSRuntime JsRuntime;
+
+
+<AuthorizeView Roles="@($"{"Impersonator"}")" Context="top">
+    <Authorized>
+        @if(authSet)
+        {
+            authSet = false;
+            isIMP=true;
+        }
+    </Authorized>
+    <NotAuthorized>
+        @if(authSet)
+        {
+            authSet = false;
+            isIMP=false;
+        }
+    </NotAuthorized>
+</AuthorizeView>
+
+<AuthorizeView Roles="@($"{"OvertimeUser"}, {"OvertimeAdmin"}")" Context="top">
+    <Authorized>
+        @if (@user != null && finishedInit)
+        {
+            <div class="container">
+                <div class="row pb-1">
+                    <div class="col">
+                        <h1> @user.DisplayName (@user.EmployeeId)</h1>
+                        <hr />
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-md-auto col-lg-5 col-xl-3 ps-0">
+                        <EditForm Model="@mySub" OnValidSubmit="@OnSubmit">
+                            <DataAnnotationsValidator />
+                            @if (finishedInit)
+                            {
+                                <div class="card">
+                                    <div class="card-body">
+                                        <div class="row mb-1">
+                                            <div class="col">
+                                                <h2 class="card-title">Submit Overtime</h2>
+                                            </div>
+                                        </div>
+                                        @if(true)
+                                        {//Submission or Payout currently defaults to Submission
+                                            <div class="row mb-2">
+                                                <div class="col">
+                                                    <label class="form-label" for="mobileID">Overtime Type </label>
+                                                    <InputSelect id="mobileID" ValueExpression="@(()=>mySub.OTType)" Value="@mySub.OTType" ValueChanged="@((string value) => OnTypeChange(value))" class="form-select form-control " style="max-width:300px;">
+                                                        @if (mySub.OTType == null)
+                                                        {
+                                                            <option value="null">"Select Absence Code..."</option>
+                                                        }
+                                                        <option value="Submission">Submission</option>
+                                                        <option value="Payout">Payout</option>
+                                                    </InputSelect>
+                                                </div>
+                                            </div>
+                                        }
+                                        @if (mySub.OTType == "Submission")
+                                        {
+                                            <div class="row mb-2">
+                                                <div class="col-auto">
+                                                    <label class="form-label">Overtime Date</label>
+                                                    <InputDate class="form-control" style="width:130px;" @bind-Value="mySub.OTDate"></InputDate>
+                                                </div>
+                                            </div>
+                                            <div class="row mb-2">
+                                                <div class="col-5">
+                                                    <div class="row">
+                                                        <div class="col-auto">
+                                                            <div class="hover-text">
+                                                                Start Time
+                                                                <span class="tooltip-text top">The time OT started</span>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="row">
+                                                        <div class="col-auto">
+                                                            <InputText class="form-control" max-length="10" @bind-Value="mySub.OTstartT"></InputText>
+                                                            <ValidationMessage For="@(() => mySub.OTstartT)" />
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <div class="col-5">
+                                                    <div class="row">
+                                                        <div class="col-auto">
+                                                            <div class="hover-text">
+                                                                End Time
+                                                                <span class="tooltip-text top">The time OT ended</span>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="row">
+                                                        <div class="col-auto">
+                                                            <InputText class="form-control" max-length="10" @bind-Value="mySub.OTendT"></InputText>
+                                                            <ValidationMessage For="@(() => mySub.OTendT)" />
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        }
+                                        @if (mySub.OTType == "Submission")
+                                        {
+                                            <div class="row mb-2">
+                                                <div class="col-auto">
+                                                    <label class="form-label">Overtime Hours</label>
+                                                    <InputNumber class="form-control" style="width:100px;" min="0" @bind-Value="mySub.OTHours"></InputNumber>
+                                                    <ValidationMessage For="@(() => mySub.OTHours)" />
+                                                </div>
+                                            </div>
+                                            <div class="row mb-2">
+                                                <div class="col-auto">
+                                                    <label class="form-label">Stat or Sunday</label>
+                                                    <InputCheckbox @bind-Value="mySub.OTSunStat"></InputCheckbox>
+                                                </div>
+                                            </div>
+                                        
+                                            <div class="row mb-2">
+                                                <div class="col-auto">
+                                                    <label class="form-label">Payout on Submission</label>
+                                                    <InputCheckbox @bind-Value="payOnSub"></InputCheckbox>
+                                                </div>
+                                            </div>
+                                        
+                                            <hr class="w-75 my-3" />
+                                            <div class="row mb-3">
+                                                <div class="col">
+                                                    <label class="form-label">Overtime Description</label>
+                                                    <InputTextArea class="form-control" @bind-Value="mySub.OTDescription"></InputTextArea>
+                                                </div>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div class="row mb-2">
+                                                <div class="col-auto">
+                                                    <label class="form-label">Overtime Hours</label>
+                                                    <InputNumber class="form-control" min="0" max="@OTAvail" @bind-Value="mySub.OTHours"></InputNumber>
+                                                    <ValidationMessage For="@(() => mySub.OTHours)" />
+                                                </div>
+                                            </div>
+                                        }
+
+                                        <div class="row mb-2">
+                                            <div class="col">
+                                                <button type="submit" class="btn btn-primary">Submit</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </EditForm>
+                    </div>
+
+                    @if (SortedOT != null && SortedOT.Count > 0)
+                    {
+                        <style>
+                            .goodRow {
+                                background-color: #a5d6a7 !important;
+                                color: black;
+                            }
+
+                            .midRow {
+                                background-color: #fff59d !important;
+                                color: black;
+                            }
+
+                            .badRow {
+                                background-color: #ef9a9a !important;
+                                color: black;
+                            }
+                        </style>
+                        <div class="col">
+                            <div class="card">
+                                <div class="card-body pb-0">
+                                    <div class="row">
+                                        <div class="col p-0 mb-1">
+                                            <h2 class="card-title">Recorded OT Collapse</h2>
+                                        </div>
+                                    </div>
+                                    <div class="row mb-1">
+                                        <td class="desktopOnlyAbs" colspan="2">
+                                            <div class="row">
+                                                <div class="col p-0">
+                                                    <div style="height: 600px; overflow-y: scroll;">
+                                                        @{
+                                                            <div id="colTop" />
+                                                            int i = 0;
+                                                            foreach (List<Overtime> LOT in SortedOT)
+                                                            {
+                                                                int myI = i;
+                                                                if (LOT.Count != 0 || myI == 0)
+                                                                {
+                                                                    float sTime = 0;
+                                                                    float otss = 0;
+                                                                    float otn = 0;
+                                                                    float otc = 0;
+                                                                    float otp = 0;
+                                                                    float otbu = 0;
+                                                                    float otbd = 0;
+                                                                    float otltmo = 0;
+                                                                    float otavail = 0;
+
+                                                                    foreach (Overtime OT in LOT)
+                                                                    {
+                                                                        if (OT.OTType == "Submission" && OT.Status == "Approved")
+                                                                        {
+                                                                            sTime = sTime + OT.OTHours;
+                                                                            if (OT.OTSunStat)
+                                                                            {
+                                                                                otss = otss + OT.OTHours;
+                                                                                otc = otc + (float)(2.0 * (OT.OTHours));
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                otn = otn + OT.OTHours;
+                                                                                otc = otc + (float)(1.5 * (OT.OTHours));
+                                                                            }
+                                                                        }
+                                                                        else if (OT.OTType == "Payout" && OT.Status == "Approved")
+                                                                        {
+                                                                            otp = otp + OT.OTHours;
+                                                                        }
+                                                                        else if (OT.OTType == "Balance")
+                                                                        {
+                                                                            if (OT.UpDown == "Up")
+                                                                            {
+                                                                                otbu = otbu + OT.OTHours;
+                                                                            }
+                                                                            else
+                                                                            {
+                                                                                otbd = otbd + OT.OTHours;
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    DateTime RangeStart = new DateTime(schoolYear - i, 9, 1);
+                                                                    foreach (Absence ab in myLTMO)
+                                                                    {
+                                                                        if(ab.startD >= RangeStart && ab.startD < RangeStart.AddYears(1))
+                                                                        {
+                                                                            if (ab.Status == "Approved" || ab.Status == "Modification Approved")
+                                                                            {
+                                                                                otltmo = otltmo + ab.LTMOHours;
+                                                                            }
+                                                                        }
+                                                                    }
+
+                                                                    otavail = otc - otp - otltmo + otbu - otbd;
+
+                                                                    if(i == 0)
+                                                                    {
+                                                                        OTAvail = otavail;
+                                                                    }
+
+
+
+                                                                    <button class="btn btn-primary" style="cursor: pointer; width:100%;" @onclick=@(() => TogDisSort(myI))>[@(DisplaySort[i] ? "-" : "+")]  @(schoolYear - i) / @(schoolYear - i + 1) Overtime (@LOT.Count)</button>
+                                                                    <br />
+                                                                    if (DisplaySort[myI])
+                                                                    {
+                                                                        <div class="row mb-1">
+                                                                            <div class="col" style="text-align: center;">
+                                                                                <h3>Approved OT, Payouts, and LTMO</h3>
+                                                                            </div>
+                                                                        </div>
+                                                                        <div class="row mb-1">
+                                                                            <div class="col">
+                                                                                <table class="table">
+                                                                                    <tr>
+                                                                                        <th style="text-align:center;">
+                                                                                            Straight Time
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            OT 1.5
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            OT 2.0
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            Calculated OT
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            OT Payout
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            LTMO Time used
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            Balance Up
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            Balance Down
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            OT Hrs Available
+                                                                                        </th>
+                                                                                    </tr>
+                                                                                    <tr>
+                                                                                        <td style="text-align:center;">
+                                                                                            @sTime
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                            @otn
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                            @otss
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                            @otc
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                            @otp
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                             @otltmo
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                             @otbu
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                             @otbd
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                             @otavail
+                                                                                        </td>
+                                                                                    </tr>
+                                                                                </table>
+                                                                            </div>
+                                                                        </div>
+                                                                        <br/>
+
+                                                                        <table class="table table-sm">
+                                                                            <thead>
+                                                                                <tr class="headerfixed">
+                                                                                    <th class="">ID</th>
+                                                                                    <th class="">Type</th>
+                                                                                    <th class="">Date</th>
+                                                                                    <th class="">OvertimeHours</th>
+                                                                                    <th class="">Description</th>
+                                                                                    <th class="">Sunday or Stat</th>
+                                                                                    <th class="">Status</th>
+                                                                                </tr>
+                                                                            </thead>
+                                                                            <tbody>
+                                                                                @foreach (var ot in LOT)
+                                                                                {
+                                                                                    string rowColour = "";
+                                                                                    if (ot.Status == "Submitted" || ot.Status.Contains("Approved"))
+                                                                                    {
+                                                                                        rowColour = "goodRow";
+                                                                                    }
+                                                                                    if (ot.Status.Contains("Approval") || ot.Status.Contains("approval"))
+                                                                                    {
+                                                                                        rowColour = "midRow";
+                                                                                    }
+                                                                                    if (ot.Status.Contains("Cancel") || ot.Status == "Modified" || ot.Status == "Denied")
+                                                                                    {
+                                                                                        rowColour = "badRow";
+                                                                                    }
+                                                                                    if (ot.Status.Contains("Workflow"))
+                                                                                    {
+                                                                                        rowColour = "blandRow";
+                                                                                    }
+                                                                                    <tr>
+                                                                                        <td>@ot.OTID</td>
+                                                                                        <td>@ot.OTType</td>
+                                                                                        <td>@ot.OTDate.ToString("yyyy-MM-dd")</td>
+                                                                                        <td>@ot.OTHours</td>
+                                                                                        <td>@ot.OTDescription</td>
+                                                                                        <td>@ot.OTSunStat</td>
+                                                                                        <td><span class="p-2 mt-2 badge @rowColour">@ot.Status</span></td>
+                                                                                    </tr>
+                                                                                }
+                                                                            </tbody>
+                                                                        </table>
+                                                                    }
+                                                                }
+                                                                i++;
+                                                            }
+                                                        }
+                                                    </div>
+                                                </div>
+                                             </div>
+                                        </td>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    }
+
+                    @if (false)
+                    {
+                        <div class="col p-0">
+                            <div class="card mb-2">
+                                <div class="card-body">
+                                    <div class="row mb-1">
+                                        <div class="col" style="text-align: center;">
+                                            <h3>Approved OT, Payouts, and LTMO</h3>
+                                        </div>
+                                    </div>
+                                    <div class="row mb-1">
+                                        <div class="col">
+                                            <table class="table">
+                                                <tr>
+                                                    <th style="text-align:center;">
+                                                        Straight Time
+                                                    </th>
+                                                    <th style="text-align:center;">
+                                                        OT 1.5
+                                                    </th>
+                                                    <th style="text-align:center;">
+                                                        OT 2.0
+                                                    </th>
+                                                    <th style="text-align:center;">
+                                                        Calculated OT
+                                                    </th>
+                                                    <th style="text-align:center;">
+                                                        OT Payout
+                                                    </th>
+                                                    <th style="text-align:center;">
+                                                        LTMO Time used
+                                                    </th>
+                                                    <th style="text-align:center;">
+                                                        Balance Up
+                                                    </th>
+                                                    <th style="text-align:center;">
+                                                        Balance Down
+                                                    </th>
+                                                    <th style="text-align:center;">
+                                                        OT Hrs Available
+                                                    </th>
+                                                </tr>
+                                                <tr>
+                                                    <td style="text-align:center;">
+                                                        @OTStraight
+                                                    </td>
+                                                    <td style="text-align:center;">
+                                                        @OTNormal
+                                                    </td>
+                                                    <td style="text-align:center;">
+                                                        @OTSS
+                                                    </td>
+                                                    <td style="text-align:center;">
+                                                        @OTCalc
+                                                    </td>
+                                                    <td style="text-align:center;">
+                                                        @OTPay
+                                                    </td>
+                                                    <td style="text-align:center;">
+                                                        @LTMOUsed
+                                                    </td>
+                                                    <td style="text-align:center;">
+                                                        @OTBalUp
+                                                    </td>
+                                                    <td style="text-align:center;">
+                                                        @OTBalDn
+                                                    </td>
+                                                    <td style="text-align:center;">
+                                                        @OTAvail
+                                                    </td>
+                                                </tr>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            @if (myOT.Count > 0)
+                            {
+                                <div class="card" style="max-height: 640px; overflow-y: scroll;">
+                                    <div class="card-body pb-0">
+                                        <div class="row mb-1">
+                                            <div class="col" style="text-align: center;">
+                                                <h3>Overtime Submissions and Payouts</h3>
+                                            </div>
+                                        </div>
+                                        <div class="row mb-1">
+                                            <div class="col">
+                                                <table class="table table-sm">
+                                                    <thead>
+                                                        <tr style="border-bottom-width: 1px;">
+                                                            <th style="text-align:center;">
+                                                                ID
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Type
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Date
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                OvertimeHours
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Description
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Sunday or Stat
+                                                            </th>
+                                                            <th style="text-align:center;">
+                                                                Status
+                                                            </th>
+                                                        </tr>
+                                                    </thead>
+                                                    @foreach (var ot in myOT)
+                                                    {
+                                                        string rowColour = "";
+                                                        if (ot.Status.Contains("Approved"))
+                                                        {
+                                                            rowColour = "goodRow";
+                                                        }
+                                                        if (ot.Status == "Submitted")
+                                                        {
+                                                            rowColour = "midRow";
+                                                        }
+                                                        if (ot.Status.Contains("Cancel") || ot.Status == "Modified" || ot.Status == "Denied")
+                                                        {
+                                                            rowColour = "badRow";
+                                                        }
+                                                        if (ot.Status.Contains("Workflow"))
+                                                        {
+                                                            rowColour = "blandRow";
+                                                        }
+                                                        <tr style="border-bottom-width: 1px;">
+                                                            <td style="text-align:center;">
+                                                                @ot.OTID
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                @ot.OTType
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                @ot.OTDate.ToString("yyyy-MMM-dd")
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                @ot.OTHours
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                @ot.OTDescription
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                @ot.OTSunStat
+                                                            </td>
+                                                            <td style="text-align:center;">
+                                                                <span class="p-2 mt-2 mb-2 badge @rowColour">@ot.Status</span>
+                                                            </td>
+                                                        </tr>
+                                                    }
+                                                </table>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                    
+                </div>
+
+            </div>
+        }
+
+        <style>
+            .tooltip-text {
+                visibility: hidden;
+                position: absolute;
+                z-index: 1;
+                width: 250px;
+                color: white;
+                background-color: #192733;
+                padding: 5px;
+            }
+
+            .hover-text:hover .tooltip-text {
+                visibility: visible;
+            }
+
+            .hover-text .tooltip-text::after {
+                content: "";
+                position: absolute;
+                top: 100%;
+                left: 50%;
+                margin-left: -5px;
+                border-width: 5px;
+                border-style: solid;
+                border-color: #192733 transparent transparent transparent;
+            }
+
+            .top {
+                top: -40px;
+                left: -55%;
+            }
+
+            .bottom {
+                top: 25px;
+                left: -50%;
+            }
+
+            .left {
+                top: -8px;
+                right: 120%;
+            }
+
+            .right {
+                top: -8px;
+                left: 120%;
+            }
+
+            .hover-text {
+                position: relative;
+                display: inline-block;
+                text-align: center;
+            }
+
+            .goodRow {
+                background-color: #a5d6a7 !important;
+                color: black;
+            }
+
+            .midRow {
+                background-color: #fff59d !important;
+                color: black;
+            }
+
+            .badRow {
+                background-color: #ef9a9a !important;
+                color: black;
+            }
+        </style>
+
+        @functions {
+            async void scrollBoy()
+            {
+                await (JsRuntime.InvokeAsync<object>("scrollBoy"));
+            }
+        }
+
+        @code {
+            [Parameter]
+            public string Impersonator { get; set; }
+
+            bool isIMP = false;
+            bool authSet = true;
+
+            User user;
+            Overtime mySub = new Overtime();
+            bool finishedInit = false;
+            List<Overtime> myOT = new List<Overtime>();
+            List<Absence> myLTMO = new List<Absence>();
+
+            bool payOnSub = false;
+
+            float OTStraight = 0;
+            float OTNormal = 0;
+            float OTSS = 0;
+            float OTCalc = 0;
+            float OTPay = 0;
+            float LTMOUsed = 0;
+            float OTBalUp = 0;
+            float OTBalDn = 0;
+            float OTAvail = 0;
+
+            DateTime SortingSeedDate = new DateTime(2021, 9, 1);//Sept 1, 2021
+            DateTime CurrentDate = DateTime.Now;
+            int schoolYear;
+            List<bool> DisplaySort = new List<bool>();
+            List<List<Overtime>> SortedOT = new List<List<Overtime>>();
+
+            protected override async Task OnInitializedAsync()
+            {
+
+            try
+            {
+                user = await GraphServiceClient.Me.Request().Select(e => new
+                {
+                    e.JobTitle,
+                    e.UserPrincipalName,
+                    e.Mail,
+                    e.GivenName,
+                    e.DisplayName,
+                    e.Surname,
+                    e.MobilePhone,
+                    e.Id,
+                    e.EmployeeId
+                }).GetAsync();
+
+                mySub.EmployeeID = user.EmployeeId;
+                mySub.EmployeeMail = user.Mail;
+                mySub.EmpName = user.DisplayName;
+                mySub.OTType = "Submission";
+                mySub.OTDate = DateTime.Now.Date;
+                mySub.OTHours = 0;
+                mySub.OTSunStat = false;
+                mySub.Status = "Submitted";
+
+            }
+            catch (Exception ex)
+            {
+                ConsentHandler.HandleException(ex);
+            }
+
+            //isIMP = user.HasClaim(ClaimTypes.Role, "Admin");
+
+            if(!isIMP && (Impersonator!=null && Impersonator !=""))//Non Impersonator trys to Impersonate
+            {
+                _navigationManager.NavigateTo("", true);
+            }
+
+            if(Impersonator == null || Impersonator == "")
+            {
+                myOT = (await sqlSer.GetOT(user.EmployeeId)).ToList();
+                myLTMO = (await sqlSer.GetRecentLTMO(user.EmployeeId)).ToList();
+            }
+            else
+            {
+                myOT = (await sqlSer.GetOT(Impersonator)).ToList();
+                myLTMO = (await sqlSer.GetRecentLTMO(Impersonator)).ToList();
+            }
+
+            myOT = myOT.OrderByDescending(o => o.OTDate).ToList();
+            //Sort My OT for Display
+            bool myloop = true;
+            DateTime rangeStart = SortingSeedDate;
+            if(myOT==null || myOT.Count == 0)
+            {
+                myloop = false;
+            }
+            while (myloop)
+            {
+                List<Overtime> filterOT = new List<Overtime>();
+
+                foreach (Overtime ot in myOT)
+                {
+                    if (ot.OTDate >= rangeStart && ot.OTDate < rangeStart.AddYears(1))
+                    {
+                        filterOT.Add(ot);
+                    }
+                }
+
+                DisplaySort.Add(false);
+                SortedOT.Add(filterOT);
+                //Increment Range Start and Check if it is greater than current date for exit condition
+                rangeStart = rangeStart.AddYears(1);
+                if (rangeStart > CurrentDate && myOT[0].OTDate < rangeStart)
+                {
+                    schoolYear = rangeStart.Year - 1;
+                    myloop = false;
+                }
+            }
+            if (myOT != null && myOT.Count != 0)
+            {
+                DisplaySort[0] = true;
+                SortedOT.Reverse();//Make the most recent Year sorted to the top.
+            }
+
+
+            foreach(Overtime OT in myOT){
+                if (OT.OTType == "Submission" && OT.Status=="Approved")
+                {
+                    OTStraight = OTStraight + OT.OTHours;
+                    if (OT.OTSunStat)
+                    {
+                        OTSS = OTSS + OT.OTHours;
+                        OTCalc = OTCalc + (float)(2.0 * (OT.OTHours));
+                    }
+                    else
+                    {
+                        OTNormal = OTNormal + OT.OTHours;
+                        OTCalc = OTCalc + (float)(1.5 * (OT.OTHours));
+                    }
+                }
+                else if (OT.OTType == "Payout" && OT.Status == "Approved")
+                {
+                    OTPay = OTPay + OT.OTHours;
+                }
+                else if (OT.OTType == "Balance")
+                {
+                    if (OT.UpDown == "Up")
+                    {
+                        OTBalUp = OTBalUp + OT.OTHours;
+                    }
+                    else
+                    {
+                        OTBalDn = OTBalDn + OT.OTHours;
+                    }
+                }
+            }
+            foreach(Absence ab in myLTMO)
+            {
+                if(ab.Status == "Approved")
+                {
+                    LTMOUsed = LTMOUsed + ab.LTMOHours;
+                }
+            }
+
+            OTAvail = OTCalc - OTPay - LTMOUsed + OTBalUp - OTBalDn;
+
+            finishedInit = true;
+            }
+
+            private void TogDisSort(int i)
+            {
+            if (DisplaySort != null && DisplaySort.Count > i)
+            {
+                bool tempb = DisplaySort[i];
+                DisplaySort = DisplaySort.Select(c => { c = false; return c; }).ToList();
+                DisplaySort[i] = !tempb;
+            }
+            }
+
+            private async void OnSubmit()
+            {
+            mySub.OTID = sqlSer.CreateOT(mySub);
+
+            float newOT;
+            if (mySub.OTSunStat)
+            {
+                newOT = (float)(2.0 * (mySub.OTHours));
+            }
+            else
+            {
+                newOT = (float)(1.5 * (mySub.OTHours));
+            }
+            if (mySub.OTType == "Submission" && ((OTAvail + newOT) > 35.0))
+            {
+                string body = @"<div>
+                    <h1>" + mySub.EmpName + @" Overtime Denied</h1>
+                    <div>New Overtime submission would result in available overtime over 35 hours</div>
+                    <br/>
+                    <div> Overtime ID: " + mySub.OTID + @"</div>
+                    <div> Employee Name: " + mySub.EmpName + @"</div>
+                    <div> Overtime Type: " + mySub.OTType + @"</div>
+                    <div> Overtime Date: " + mySub.OTDate.ToString("yyyy-MMM-dd") + @"</div>
+                    <div> OT start Time: " + mySub.OTstartT + @"</div>
+                    <div> OT End Time: " + mySub.OTendT + @"</div>
+                    <div> Overtime Hours: " + mySub.OTHours + @"</div>
+                    <div> Sunday or Stat Holiday: " + mySub.OTSunStat + @"</div>
+                    <div> Status: Denied</div>
+                    <br/>
+                    <div> Overtime Description: " + mySub.OTDescription + @"</div>
+                    </div>";
+                //Rejected
+                await sqlSer.updateOvertime("OT_Status", "Denied", mySub.OTID.ToString());
+
+                if (!_navigationManager.Uri.Contains("localhost") && !_navigationManager.Uri.Contains("sbx"))
+                {
+                    mailSer.SendEmailAsync(mySub.EmployeeMail, "ictadminteam_rg@bwdsb.on.ca", "ART Overtime Denied: " + mySub.EmpName + " " + mySub.OTID, body);
+                }
+                if (_navigationManager.Uri.Contains("localhost"))
+                {
+                    mailSer.SendEmailAsync(user.Mail, user.Mail, "ART Overtime Denied: " + mySub.EmpName + " " + mySub.OTID, body);
+                }
+            }
+            else
+            {
+                await sendMail(mySub.EmpName + " Overtime " + mySub.OTType + (payOnSub ? " Payout on Submission" : ""), "ictadminteam_rg@bwdsb.on.ca", mySub.EmployeeMail, mySub);
+
+                if (payOnSub)
+                {
+                    float payMult = (float)1.5;
+                    if (mySub.OTSunStat)
+                    {
+                        payMult = payMult + (float)0.5;//Payout Hours are Calculated
+                    }
+                    mySub.OTHours = mySub.OTHours * payMult;
+                    mySub.OTType = "Payout";
+                    sqlSer.CreateOT(mySub);
+                }
+            }
+            this.StateHasChanged();
+            _navigationManager.NavigateTo("OT", true);
+            }
+
+        private void OnTypeChange(string v)
+        {
+            mySub.OTType = v;
+            if (mySub.OTType == "Payout")
+            {
+                mySub.OTstartT = "NA";
+                mySub.OTendT = "NA";
+                mySub.OTDescription = "Payout";
+            }
+            else
+            {
+                if (mySub.OTstartT == "NA")
+                {
+                    mySub.OTstartT = null;
+                    mySub.OTendT = null;
+                    mySub.OTDescription = null;
+                }
+            }
+        }
+
+        public async Task sendMail(string subject, string email, string cc, Overtime ot)
+        {
+            /*Production Supervisor email: ictadminteam_rg@bwdsb.on.ca*/
+            /*ICT Assistant email: ictassistant@bwdsb.on.ca*/
+
+            string body = @"<div>
+        <h1>" + ot.EmpName + @" Overtime Information</h1>
+        <div> Overtime ID: " + ot.OTID + @"</div>
+        <div> Employee Name: " + ot.EmpName + @"</div>
+        <div> Overtime Type: " + ot.OTType + @"</div>
+        <div> Overtime Date: " + ot.OTDate.ToString("yyyy-MMM-dd") + @"</div>
+        <div> OT start Time: " + ot.OTstartT + @"</div>
+        <div> OT End Time: " + ot.OTendT + @"</div>
+        <div> Overtime Hours: " + ot.OTHours + @"</div>
+        <div> Sunday or Stat Holiday: " + ot.OTSunStat + @"</div>
+        <div> Status: " + ot.Status + @"</div>
+        <br/>
+        <div> Overtime Description: " + ot.OTDescription + @"</div>
+        </div>";
+            if (!_navigationManager.Uri.Contains("localhost") && !_navigationManager.Uri.Contains("sbx"))
+            {
+                mailSer.SendEmailAsync(email, cc, subject, body);
+            }
+            if (_navigationManager.Uri.Contains("localhost"))
+            {
+                mailSer.SendEmailAsync(user.Mail, user.Mail, subject, body);
+            }
+            this.StateHasChanged();
+            _navigationManager.NavigateTo("", true);
+        }
+
+        }
+    </Authorized>
+</AuthorizeView>

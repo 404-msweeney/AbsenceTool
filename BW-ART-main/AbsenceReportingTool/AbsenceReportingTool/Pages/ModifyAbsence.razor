@@ -1,0 +1,61 @@
+﻿@* Shows a modal dialog containing the form for modifying an absence. *@
+@using Microsoft.Identity.Web
+@using Microsoft.Graph
+@using System.Xml
+@using AbsenceReportingTool.Data.Models
+@using Azure.Identity;
+
+@inject AbsenceReportingTool.Data.AccessService.SQLService sqlSer
+@inject AbsenceReportingTool.Data.AccessService.IMailService mailSer
+@inject Microsoft.Graph.GraphServiceClient GraphServiceClient
+@inject MicrosoftIdentityConsentAndConditionalAccessHandler ConsentHandler
+@inject Microsoft.Extensions.Configuration.IConfiguration config
+@inject NavigationManager _navigationManager
+
+<div class="modal fade show" style="display:block; background-color: rgba(10,10,10,.8);" aria-modal="true" role="dialog" @onclick="outsideClick">
+   <div class="modal-dialog">
+      <div class="modal-content" @onmouseover="MouseIn" @onmouseout="MouseOut">
+         <div class="modal-header" style="background-image: linear-gradient(#017ABD, #0D58A5); color:white;">
+            <h4 class="modal-title">Absence Modification</h4>
+                <button type="button" class="btn-close btn-close-white" aria-label="Close" @onclick="@Cancel"></button>
+         </div>
+         <div class="modal-body">
+                <AbsSubForm formMode="edit" oldAbs="@oldAbs" />
+         </div>
+      </div>
+   </div>
+</div>
+
+
+@code {
+    Absence newAbs;
+    [Parameter] 
+    public Absence oldAbs { get; set; }
+    [Parameter]
+    public EventCallback<Absence> OnCanMethod { get; set; }
+
+    [Parameter] public EventCallback<bool> OnClose { get; set; }
+
+    bool isInside = false;
+    private Task Cancel()//Close the modal
+    {
+        return OnClose.InvokeAsync();
+    }
+
+    void MouseIn()//Mouse is inside the Modal content
+    {
+        isInside = true;
+    }
+    void MouseOut()//Mouse is outside the Modal content
+    {
+        isInside = false;
+    }
+    void outsideClick()//Close the modal if click outside the content.
+    {
+        if (!isInside)
+        {
+            Cancel();
+        }
+    }
+    
+}

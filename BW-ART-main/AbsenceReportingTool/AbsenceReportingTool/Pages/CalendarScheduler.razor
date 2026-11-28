@@ -1,0 +1,622 @@
+﻿@* Displays the calendar scheduler with location and employee filters for absence information. *@
+@using AbsenceReportingTool.Data.Models
+@using System.Globalization;
+@using Microsoft.Graph
+
+@inject AbsenceReportingTool.Data.AccessService.SQLService sqlSer
+
+@if (FinishedInit)
+{
+    <div style="width: 100%;">
+        <div>
+            <table style="border: unset; margin: auto;">
+                <tbody>
+                    <tr>
+                        <td style="border: unset">
+                            <label>Display Abs Code</label>
+                            <InputCheckbox @bind-Value=showCode/>
+                        </td>
+                        <td style="border: unset">
+                            <select @onchange="LocChange">
+                                @if (selLoc == "")
+                                {
+                                    <option value="">Choose Location</option>
+                                }
+                                @foreach (string loc in myLocs)
+                                {
+                                    <option value=@loc>@loc</option>
+                                }
+                            </select>
+                        </td>
+                        <td class="noPrint" style="border: unset">
+                            @if(LocUsers!=null && LocUsers.Count > 0)
+                            {
+                                <div style="height:200px; width:450px; overflow-y:scroll; border: thin solid black;">
+                                    <div class="checkOp">
+                                        <label class="checkCont" style="width:100%; font-weight: bold;">
+                                            <input class="myCheck" type="checkbox" checked="@checkAll" onchange=@(() => mySelect("AllSel")) value="AllSel" name="AllSel" />
+                                            Select All
+                                        </label>
+                                        <br />
+                                    </div>
+                                    @{
+                                        if (LocUsers.Count > 0)
+                                        {
+                                            foreach (User u in LocUsers)
+                                            {
+
+                                                //Display each option of the multi select component from the parameter 'Displayed' list of strings
+                                                <div class="checkOp">
+                                                    <label class="checkCont" style="width:100%;">
+                                                        <input class="myCheck" type="checkbox" checked="@myChecks[uNames.IndexOf(u.EmployeeId)]" onchange=@(() => mySelect(u.EmployeeId)) value=@u.EmployeeId name=@u.EmployeeId />
+                                                        @u.DisplayName
+                                                    </label>
+                                                    <br />
+                                                </div>
+                                            }
+                                        }
+                                    }
+                                </div>
+                                <style>
+                                    .checkOp:hover {
+                                        background-color: lightgray;
+                                    }
+
+                                    .checkOp:hover .myCheck {
+                                        stroke-dashoffset: 0px;
+                                        background-color: lightgray;
+                                    }
+                                </style>
+                            }
+                        </td>
+                        <td class="PrintOnly" style="border: unset">
+                            <h5>Selected Employees:</h5>
+                            @if(uSelected!= null && uSelected.Count > 0)
+                            {
+                                string mySels = "";
+                                foreach(string selE in uSelected)
+                                {
+                                    var item = calUsers.FirstOrDefault(o => o.EmployeeId == selE);
+                                    if (item != null)
+                                        mySels = mySels + item.DisplayName + ", ";
+                                }
+                                //remove trailing comma
+                                mySels = mySels.Substring(0, (mySels.Length - 2));
+                                <div>@mySels</div>
+                            }
+                            else
+                            {
+                                <div>Nobody Selected</div>
+                            }
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+            <table style="border: unset; margin: auto;">
+                <tbody>
+                    <tr>
+                        <td style="border: unset">
+                            <button @onclick=@(() => ChangeMonth(-1)) style="font-size: large; border: unset; border-radius: 50%; background-image: linear-gradient(#017ABD, #0D58A5); color: white; margin-right: 5px;">&lt;</button>
+                        </td>
+                        <td style="border: unset;">
+                            <h3 style="margin-bottom: 0px; width: 230px; text-align: center;">@(CultureInfo.CurrentCulture.DateTimeFormat.GetMonthName(month))  @year</h3>
+                        </td>
+                        <td style="border: unset">
+                            <button @onclick=@(() => ChangeMonth(1)) style="font-size: large; border: unset; border-radius: 50%; background-image: linear-gradient(#017ABD, #0D58A5); color: white; margin-left: 5px;">&gt;</button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+
+
+            <table style="width: 100%; table-layout: fixed; margin-bottom: 50px;">
+                <thead>
+                    <th>Mon</th>
+                    <th>Tue</th>
+                    <th>Wed</th>
+                    <th>Thu</th>
+                    <th>Fri</th>
+                </thead>
+                <tbody>
+                    @foreach(CalWeek week in CalMonth)
+                    {
+                        <tr>
+                            <td class="calDate">
+                                @if (week.Mon != 0)
+                                {
+                                    <div class="calNum">@week.Mon</div>
+                                    if(week.MonH != "")
+                                    {
+                                        <div style="background-color:deepskyblue;">@week.MonH</div>
+                                    }
+                                    else if (week.MonAbs != null && week.MonAbs.Count > 0)
+                                    {
+                                        foreach (Abs ma in week.MonAbs)
+                                        {
+                                            string rowColour = "";
+                                            string myEntry = "";
+                                            if ((ma.Status == "Submitted" || ma.Status.Contains("Approved")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "goodRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                            if ((ma.Status.Contains("Approval") || ma.Status.Contains("approval")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "midRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                        }
+                                    }
+
+                                }
+                            </td>
+                            <td class="calDate">
+                                @if (week.Tue != 0)
+                                {
+                                    <div class="calNum">@week.Tue</div>
+                                    if (week.TueH != "")
+                                    {
+                                        <div style="background-color:deepskyblue;">@week.TueH</div>
+                                    }
+                                    else if (week.TueAbs != null && week.TueAbs.Count > 0)
+                                    {
+                                        foreach (Abs ma in week.TueAbs)
+                                        {
+                                            string rowColour = "";
+                                            string myEntry = "";
+                                            if ((ma.Status == "Submitted" || ma.Status.Contains("Approved")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "goodRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                            if ((ma.Status.Contains("Approval") || ma.Status.Contains("approval")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "midRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                        }
+                                    }
+                                }
+                            </td>
+                            <td class="calDate">
+                                @if (week.Wed != 0)
+                                {
+                                    <div class="calNum">@week.Wed</div>
+                                    if (week.WedH != "")
+                                    {
+                                        <div style="background-color:deepskyblue;">@week.WedH</div>
+                                    }
+                                    else if (week.WedAbs != null && week.WedAbs.Count > 0)
+                                    {
+                                        foreach (Abs ma in week.WedAbs)
+                                        {
+                                            string rowColour = "";
+                                            string myEntry = "";
+                                            if ((ma.Status == "Submitted" || ma.Status.Contains("Approved")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "goodRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                            if ((ma.Status.Contains("Approval") || ma.Status.Contains("approval")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "midRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                        }
+                                    }
+                                }
+                            </td>
+                            <td class="calDate">
+                                @if (week.Thu != 0)
+                                {
+                                    <div class="calNum">@week.Thu</div>
+                                    if (week.ThuH != "")
+                                    {
+                                        <div style="background-color:deepskyblue;">@week.ThuH</div>
+                                    }
+                                    else if (week.ThuAbs != null && week.ThuAbs.Count > 0)
+                                    {
+                                        foreach (Abs ma in week.ThuAbs)
+                                        {
+                                            string rowColour = "";
+                                            string myEntry = "";
+                                            if ((ma.Status == "Submitted" || ma.Status.Contains("Approved")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "goodRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                            if ((ma.Status.Contains("Approval") || ma.Status.Contains("approval")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "midRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                        }
+                                    }
+                                }
+                            </td>
+                            <td class="calDate">
+                                @if (week.Fri != 0)
+                                {
+                                    <div class="calNum">@week.Fri</div>
+                                    if (week.FriH != "")
+                                    {
+                                        <div style="background-color:deepskyblue;">@week.FriH</div>
+                                    }
+                                    else if (week.FriAbs != null && week.FriAbs.Count > 0)
+                                    {
+                                        foreach (Abs ma in week.FriAbs)
+                                        {
+                                            string rowColour = "";
+                                            string myEntry = "";
+                                            if ((ma.Status == "Submitted" || ma.Status.Contains("Approved")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "goodRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                            if ((ma.Status.Contains("Approval") || ma.Status.Contains("approval")) && !ma.Status.Contains("Cancel"))
+                                            {
+                                                rowColour = "midRow";
+                                                myEntry = ma.EmpName + $" {(showCode ? (ma.AbsCode + " " + ma.AbsType) : "")}";
+                                                <div class="@rowColour">@myEntry</div>
+                                            }
+                                        }
+                                    }
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+
+
+        </div>
+    </div>
+}
+
+<style>
+
+    .calDate{
+        vertical-align: top;
+        height: 80px;
+    }
+    .calNum{
+        
+    }
+
+    .goodRow {
+        background-color: #a5d6a7;
+        color: black;
+        margin-bottom: 4px;
+    }
+
+    .midRow {
+        background-color: #fff59d;
+        color: black;
+        margin-bottom: 4px;
+    }
+
+    .PrintOnly{
+        display: none;
+    }
+
+</style>
+
+
+@code {
+    [Parameter]
+    public List<User> calUsers { get; set; }
+
+    List<string> uSelected;
+    List<string> uNames;
+    List<string> myLocs;
+    string selLoc;
+    List<User> LocUsers;
+    bool checkAll;
+    bool AllChecked;
+    List<bool> myChecks;
+
+    bool FinishedInit;
+    public int month;
+    public int year;
+    List<CalWeek> CalMonth;
+    List<CalendarDays> OffDays = new List<CalendarDays>();
+
+    bool showCode;
+
+    class Abs
+    {
+        public string AID;
+        public string EmpID;
+        public string EmpName;
+        public string AbsCode;
+        public string Status;
+        public string AbsType;
+    }
+
+    class CalWeek
+    {
+        public int Mon;
+        public int Tue;
+        public int Wed;
+        public int Thu;
+        public int Fri;
+        public string MonH;
+        public string TueH;
+        public string WedH;
+        public string ThuH;
+        public string FriH;
+        public List<Abs> MonAbs;
+        public List<Abs> TueAbs;
+        public List<Abs> WedAbs;
+        public List<Abs> ThuAbs;
+        public List<Abs> FriAbs;
+        public CalWeek()
+        {
+            Mon = 0;
+            Tue = 0;
+            Wed = 0;
+            Thu = 0;
+            Fri = 0;
+            MonH = "";
+            TueH = "";
+            WedH = "";
+            ThuH = "";
+            FriH = "";
+            MonAbs = new List<Abs>();
+            TueAbs = new List<Abs>();
+            WedAbs = new List<Abs>();
+            ThuAbs = new List<Abs>();
+            FriAbs = new List<Abs>();
+        }
+    }
+
+
+    protected override async Task OnInitializedAsync()
+    {
+        showCode = true;
+        myChecks = new List<bool>();
+        checkAll = false;
+        selLoc = "";
+        myLocs = new List<string>();
+        FinishedInit = false;
+        DateTime today = DateTime.Now;
+        month = today.Month;
+        year = today.Year;
+        OffDays = (await sqlSer.GetOffDays()).ToList();
+        foreach(User user in calUsers)
+        {
+            if(myLocs.Count == 0 || !myLocs.Contains(user.OfficeLocation))
+            {
+                myLocs.Add(user.OfficeLocation);
+            }
+        }
+        myLocs = (myLocs.OrderBy(q => q).ToList());
+        UpdateCalendar();
+        FinishedInit = true;
+    }
+
+
+    public void ChangeMonth(int i){
+        int temp = month + i;
+        if (temp < 1)
+        {
+            month = 12 + temp;
+            year = year - 1;
+        }
+        else if (temp > 12)
+        {
+            month = temp - 12;
+            year = year + 1;
+        }
+        else
+        {
+            month = temp;
+        }
+        UpdateCalendar();
+    }
+
+    async void UpdateCalendar()
+    {
+        CalMonth = new List<CalWeek>();
+        int mDays = DateTime.DaysInMonth(year, month);//Current Month Days
+        int mWeeks = WeeksInMonth(new DateTime(year, month, 1), new DateTime(year, month, mDays));
+        DateTime sDate = new DateTime(year, month, 1);
+        if (sDate.DayOfWeek == System.DayOfWeek.Saturday)//Don't have first week be a Saturday
+        {
+            sDate = sDate.AddDays(1);
+        }
+        DateTime dIt = sDate;
+
+        List<Absence> empAbs = new List<Absence>();
+        //Obtain Absences for displayed month SQL
+        DateTime monthStart = new DateTime(year, month, 1);
+        DateTime monthEnd = new DateTime(year, month, mDays);
+        if(uSelected!=null && uSelected.Count > 0)
+        {
+            empAbs = (await sqlSer.GetMonthAbsence(monthStart, monthEnd, uSelected)).ToList();
+        }
+
+        for(int i = 0; i<mWeeks; i++)//Create Month
+        {
+            CalWeek temp = new CalWeek();
+            for(int j = 0; j < 7; j++)//Create Week
+            {
+                if(((int)dIt.DayOfWeek) == j && dIt.Month == month)
+                {
+                    List<Abs> tempAbs = new List<Abs>();
+                    if (empAbs != null && empAbs.Count > 0 && j != 0 && j != 6)
+                    {
+                        //Get list of Abs for dIt between Start and End Date of empAbs
+                        foreach(Absence a in empAbs)
+                        {
+                            if(a.startD <= dIt && a.endD >= dIt)
+                            {
+                                Abs ta = new Abs() ;
+                                ta.AID = a.AbsenceID;
+                                ta.EmpID = a.EmployeeID;
+                                ta.EmpName = a.EmpName;
+                                ta.AbsCode = a.AbsCode;
+                                ta.Status = a.Status;
+                                ta.AbsType = (a.partTypeV == "< or >" ? "Partial" : (a.partTypeV == "AM" ? "AM" : (a.partTypeV == "PM" ? "PM" : (a.partTypeV == "No" ? "" : ""))));
+                                tempAbs.Add(ta);
+                            }
+                        }
+                    }
+
+                    switch (j)//Sunday (0) and Saturday (6) not counted
+                    {
+                        case 1:
+                            temp.Mon = dIt.Day;
+                            temp.MonH = OffDaysContains(dIt);
+                            temp.MonAbs = tempAbs;
+                            break;
+                        case 2:
+                            temp.Tue = dIt.Day;
+                            temp.TueH = OffDaysContains(dIt);
+                            temp.TueAbs = tempAbs;
+                            break;
+                        case 3:
+                            temp.Wed = dIt.Day;
+                            temp.WedH = OffDaysContains(dIt);
+                            temp.WedAbs = tempAbs;
+                            break;
+                        case 4:
+                            temp.Thu = dIt.Day;
+                            temp.ThuH = OffDaysContains(dIt);
+                            temp.ThuAbs = tempAbs;
+                            break;
+                        case 5:
+                            temp.Fri = dIt.Day;
+                            temp.FriH = OffDaysContains(dIt);
+                            temp.FriAbs = tempAbs;
+                            break;
+                    }
+
+                    dIt = dIt.AddDays(1);
+                }
+            }
+            CalMonth.Add(temp);
+        }
+        StateHasChanged();
+    }
+
+    int WeeksInMonth(DateTime startdate, DateTime enddate)
+    {
+        int SundayCount = 0;
+        for (var day = startdate.Date; day.Date <= enddate.Date; day = day.AddDays(1))
+        {
+            if (day.DayOfWeek == System.DayOfWeek.Sunday)
+            {
+                SundayCount++;
+            }
+        }
+        if (enddate.DayOfWeek == System.DayOfWeek.Sunday)//Remove last week that is just Sunday
+        {
+            SundayCount--;
+        }
+        if (startdate.DayOfWeek == System.DayOfWeek.Sunday || startdate.DayOfWeek == System.DayOfWeek.Saturday)
+        {
+            return SundayCount;
+        }
+        else
+        {
+            return SundayCount + 1;
+        }
+    }
+
+    string OffDaysContains(DateTime d)
+    {
+        foreach(CalendarDays day in OffDays)
+        {
+            if(day.calDate.Date == d.Date && day.calHoliday)
+            {
+                return day.calDescript;
+            }
+        }
+
+        return "";
+    }
+
+    void LocChange(ChangeEventArgs e)
+    {
+        selLoc = e.Value.ToString();
+        //Clear Multiselect users
+        LocUsers = new List<User>();
+        myChecks = new List<bool>();
+        AllChecked = false;
+        checkAll = false;
+        uNames = new List<string>();
+        uSelected = new List<string>();
+        //fill multiselect options
+        foreach(User user in calUsers)
+        {
+            if(user.OfficeLocation == selLoc)
+            {
+                LocUsers.Add(user);
+                myChecks.Add(false);
+                uNames.Add(user.EmployeeId);
+            }
+        }
+        UpdateCalendar();
+    }
+
+    public void mySelect(string name)//Called when an option is selected.
+    {
+        if (name == "AllSel")//The select all option was selected
+        {
+            foreach (var jt in uNames)//Add all of the options to selected list
+            {
+                myChecks[uNames.IndexOf(jt)] = false;
+            }
+            AllChecked = false;
+            uSelected.Clear();//Clear the selected list
+            if (!checkAll)//If the select all is not already selected
+            {
+                foreach (var jt in uNames)//Add all of the options to selected list
+                {
+                    uSelected.Add(jt);
+                    myChecks[uNames.IndexOf(jt)] = true;
+                }
+            }
+            checkAll = !checkAll;
+            AllChecked = checkAll;//Turn all selected flag on or off
+
+        }
+        else//Selecting a single option
+        {
+            if (!uSelected.Contains(name))//If the selected option is not in the list of selected add it
+            {
+                uSelected.Add(name);
+                myChecks[uNames.IndexOf(name)] = true;
+            }
+            else//If the selected option is in the list of selected remove it
+            {
+                uSelected.Remove(name);
+                myChecks[uNames.IndexOf(name)] = false;
+                checkAll = false;
+            }
+            bool allC = true;
+            foreach (bool c in myChecks)
+            {
+                if (!c)
+                {
+                    allC = false;
+                }
+            }
+            checkAll = allC;
+            AllChecked = checkAll;//Turn all selected flag on or off
+        }
+        StateHasChanged();
+        UpdateCalendar();//Update outside the component.
+    }
+
+}

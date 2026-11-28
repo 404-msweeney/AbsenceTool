@@ -1,0 +1,33 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.5.33516.290
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "AbsenceReportingTool", "AbsenceReportingTool\AbsenceReportingTool.csproj", "{3CC99834-423A-4941-AF2A-5123889BCABF}"
+EndProject
+Project("{00D1A9C2-B5F0-4AF3-8072-F6C62B433612}") = "ART_DB", "ART_DB\ART_DB.sqlproj", "{7D208F65-0640-4ABC-A946-4AD0BBF4D59C}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{3CC99834-423A-4941-AF2A-5123889BCABF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3CC99834-423A-4941-AF2A-5123889BCABF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3CC99834-423A-4941-AF2A-5123889BCABF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3CC99834-423A-4941-AF2A-5123889BCABF}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7D208F65-0640-4ABC-A946-4AD0BBF4D59C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7D208F65-0640-4ABC-A946-4AD0BBF4D59C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7D208F65-0640-4ABC-A946-4AD0BBF4D59C}.Debug|Any CPU.Deploy.0 = Debug|Any CPU
+		{7D208F65-0640-4ABC-A946-4AD0BBF4D59C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7D208F65-0640-4ABC-A946-4AD0BBF4D59C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7D208F65-0640-4ABC-A946-4AD0BBF4D59C}.Release|Any CPU.Deploy.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {00C4DF18-35B3-4719-93D1-8D200586F635}
+	EndGlobalSection
+EndGlobal

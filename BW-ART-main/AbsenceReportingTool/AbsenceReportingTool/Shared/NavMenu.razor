@@ -1,0 +1,71 @@
+<div class="top-row ps-0 navbar navbar-dark" style="background-image: linear-gradient(#017ABD, #0D58A5);">
+    <div class="container-fluid">
+        
+        <a class="navbar-brand" href=""> <img src=./Images/ARTCal.png style="height:32px;" /> <span style="padding-left: 10px; vertical-align: middle;">ART</span></a>
+        <button title="Navigation menu" class="navbar-toggler" @onclick="ToggleNavMenu">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+    </div>
+</div>
+
+<div class="@NavMenuCssClass nav-scrollable" @onclick="ToggleNavMenu" style="background-image: linear-gradient(#017ABD, #0D58A5);">
+    <nav class="flex-column">
+        <AuthorizeView Roles="@($"{"Impersonator"}")" Context="top">
+            <Authorized>
+                <label style="width:80%; color:white;">ImpersonateID</label>
+                <InputText style="width:80%;" @bind-Value = "eID"></InputText>
+            </Authorized>
+        </AuthorizeView>        
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="ART-Help">
+                <span class="oi oi-question-mark" aria-hidden="true"></span> User Guide
+            </NavLink>
+        </div>
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="" Match="NavLinkMatch.All">
+                <span class="oi oi-person" aria-hidden="true"></span> Employee
+            </NavLink>
+        </div>
+        <AuthorizeView Roles="@($"{"ICTAdmin"}, {"SmartFindUser"}")" Context="Auth1">
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="abssmartfind">
+                <span class="oi oi-list" aria-hidden="true"></span> SmartFind 
+            </NavLink>
+        </div>
+        </AuthorizeView>
+        <AuthorizeView Roles="ICTAdmin" Context="Auth2">
+        <div class="nav-item px-3">
+            <NavLink class="nav-link" href="absadmin">
+                <span class="oi oi-book" aria-hidden="true"></span> Admin
+            </NavLink>
+        </div>
+        </AuthorizeView>
+        <AuthorizeView Roles="@($"{"OvertimeUser"}, {"OvertimeAdmin"}")" Context="OT">
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="@($"OT{(!@System.String.IsNullOrEmpty(@eID) ? $"/{@eID}" :  "")}")">
+                    <span class="oi oi-timer" aria-hidden="true"></span> Overtime
+                </NavLink>
+            </div>
+            @if (true){
+                <div class="nav-item px-3">
+                    <NavLink class="nav-link" href="Flex">
+                        <span class="oi oi-timer" aria-hidden="true"></span> Flex
+                    </NavLink>
+                </div>
+            }
+            
+        </AuthorizeView>
+    </nav>
+</div>
+
+@code {
+    private string eID = "";
+    private bool collapseNavMenu = true;
+
+    private string? NavMenuCssClass => collapseNavMenu ? "collapse" : null;
+
+    private void ToggleNavMenu()
+    {
+        collapseNavMenu = !collapseNavMenu;
+    }
+}

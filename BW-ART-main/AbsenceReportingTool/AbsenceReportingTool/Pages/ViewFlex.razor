@@ -1,0 +1,590 @@
+﻿@* Allows authorized users to submit and manage flex-hour entries. *@
+@page "/Flex"
+
+@using Microsoft.Identity.Web
+@using Microsoft.Graph
+@using System.Xml
+@using AbsenceReportingTool.Data.Models
+@using Azure.Identity;
+@using System.Web
+@using System.Text.RegularExpressions;
+
+@inject AbsenceReportingTool.Data.AccessService.SQLService sqlSer
+@inject AbsenceReportingTool.Data.AccessService.IMailService mailSer
+@inject AbsenceReportingTool.Data.AccessService.ICalendarService calSer
+@inject Microsoft.Graph.GraphServiceClient GraphServiceClient
+@inject MicrosoftIdentityConsentAndConditionalAccessHandler ConsentHandler
+@inject Microsoft.Extensions.Configuration.IConfiguration config
+@inject NavigationManager _navigationManager
+@inject IJSRuntime JsRuntime;
+
+<AuthorizeView Roles="@($"{"OvertimeUser"}, {"OvertimeAdmin"}")" Context="top">
+    <Authorized>
+        @if (@user != null && finishedInit)
+        {
+            <div class="container">
+                <div class="row pb-1">
+                    <div class="col">
+                        <h1> @user.DisplayName (@user.EmployeeId)</h1>
+                        <hr />
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-md-auto col-lg-6 col-xl-6 ps-0">
+                        @if (finishedInit)
+                        {
+                            <div class="card">
+                                <div class="card-body">
+                                    <div class="row mb-1">
+                                        <div class="col">
+                                            <h2 class="card-title">Submit Flex</h2>
+                                        </div>
+                                    </div>
+                                    <div class ="row mb-1">
+                                        <div class="col">
+                                            <label>Flex Hours: @myEntries.Sum(item => item.hours)</label>
+                                        </div>
+                                    </div>
+                                    <div class="row mb-1">
+                                        <div class="col">
+                                            <button type="button" disabled=@(myEntries.Count >= 5) class="btn btn-success" @onclick="AddEntry">Add Entry</button>
+                                        </div>
+                                    </div>
+                                    
+                                    @foreach(FlexEntry fe in myEntries)
+                                    {
+                                        <div class="row mb-1">
+                                            <div class="col">
+                                                <label>Entry Date:</label>
+                                                <input type="date" class="form-control" style="width:130px;" value="@fe.entryDate.ToString("yyyy-MM-dd")" @onchange="@((ChangeEventArgs args)=>changeDate(args, myEntries.IndexOf(fe)))" />
+                                                <!--<InputDate class="form-control" style="width:130px;" @bind-Value=fe.entryDate></InputDate>-->
+                                            </div>
+                                            <div class="col">
+                                                <label>Entry Hours:</label>
+                                                <InputNumber class="form-control" style="width:100px;" min="0" @bind-Value=fe.hours></InputNumber>
+                                            </div>
+                                            <div class="col" style="align-content: end;">
+                                                <button type="button" class="btn btn-danger" @onclick="@(e => RemoveEntry(myEntries.IndexOf(fe)))">
+                                                    <span class="oi oi-trash" aria-hidden="true"></span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                    }
+
+
+                                    @if (myEntries == null || myEntries.Count == 0)
+                                    {
+                                        //Display a red text on the form
+                                        <div class="row mb-2">
+                                            <div class="col">
+                                                <h4>
+                                                    <span class="text-danger">Please add Flex entries before submitting.</span
+                                                </h4>
+                                            </div>
+                                        </div>
+                                    }
+                                    @if (myEntries != null && myEntries.Count != 0 && myEntries.Where(item=>item.hours <= 0).ToList().Count > 0)
+                                    {
+                                        //Display a red text on the form
+                                        <div class="row mb-2">
+                                            <div class="col">
+                                                <h4>
+                                                    <span class="text-danger">Flex entries cannot have 0 or less Flex hours.</span
+                                                </h4>
+                                            </div>
+                                        </div>
+                                    }
+                                    @if ((myEntries != null && myEntries.Count != 0 && (FXAvail + myEntries.Sum(e => e.hours) > 35)))
+                                    {
+                                        //Display a red text on the form
+                                        <div class="row mb-2">
+                                            <div class="col">
+                                                <h4>
+                                                    <span class="text-danger">Current Flex bank and submitted Flex hours cannot exceed 35 hours.</span
+                                                </h4>
+                                            </div>
+                                        </div>
+                                    }
+                                    @if (DateOverlap)
+                                    {
+                                        //Display a red text on the form
+                                        <div class="row mb-2">
+                                            <div class="col">
+                                                <h4>
+                                                    <span class="text-danger">Date entries and previous entries cannot have date overlap.</span
+                                                </h4>
+                                            </div>
+                                        </div>
+                                    }
+                                    <div class="row mb-2">
+                                        <div class="col">
+                                            <button type="submit" disabled=@((myEntries == null || myEntries.Count == 0) || (myEntries != null && myEntries.Count != 0 && myEntries.Where(item=>item.hours <= 0).ToList().Count > 0) || (myEntries != null && myEntries.Count != 0 && (FXAvail + myEntries.Sum(e => e.hours) > 35)) || DateOverlap) class="btn btn-primary" @onclick="OnSubmit">Submit</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    </div>
+
+                    @if (SortedFx != null && SortedFx.Count > 0)
+                    {
+                        <style>
+                            .goodRow {
+                                background-color: #a5d6a7 !important;
+                                color: black;
+                            }
+
+                            .midRow {
+                                background-color: #fff59d !important;
+                                color: black;
+                            }
+
+                            .badRow {
+                                background-color: #ef9a9a !important;
+                                color: black;
+                            }
+                        </style>
+                        <div class="col-8" style="padding-left:0px;">
+                            <div class="card">
+                                <div class="card-body pb-0">
+                                    <div class="row">
+                                        <div class="col p-0 mb-1">
+                                            <h2 class="card-title">Recorded OT Collapse</h2>
+                                        </div>
+                                    </div>
+                                    <div class="row mb-1">
+                                        <td class="desktopOnlyAbs" colspan="2">
+                                            <div class="row">
+                                                <div class="col p-0">
+                                                    <div style="height: 600px; overflow-y: scroll;">
+                                                        @{
+                                                            <div id="colTop" />
+                                                            int i = 0;
+                                                            foreach (List<Flex> fx in SortedFx)
+                                                            {
+                                                                int myI = i;
+                                                                if (fx.Count != 0 || myI == 0)
+                                                                {
+                                                                    float flexHrs = 0;
+                                                                    float flexAbsHrs = 0;
+                                                                    float FlexAvail = 0;
+
+                                                                    foreach (Flex f in fx)
+                                                                    {
+                                                                        if (f.Status == "Approved")
+                                                                        {
+                                                                            flexHrs += f.FlexHours;
+                                                                        }
+                                                                    }
+                                                                    DateTime RangeStart = new DateTime(schoolYear - i, 9, 1);
+                                                                    foreach (Absence ab in myFxAbs)
+                                                                    {
+                                                                        if(ab.startD >= RangeStart && ab.startD < RangeStart.AddYears(1))
+                                                                        {
+                                                                            if (ab.Status == "Approved" || ab.Status == "Modification Approved")
+                                                                            {
+                                                                                flexAbsHrs += ab.FHours;
+                                                                            }
+                                                                        }
+                                                                    }
+
+                                                                    FlexAvail = flexHrs-flexAbsHrs;
+
+                                                                    if(i == 0)
+                                                                    {
+                                                                        FXAvail = FlexAvail;
+                                                                    }
+
+
+
+                                                                    <button class="btn btn-primary" style="cursor: pointer; width:100%;" @onclick=@(() => TogDisSort(myI))>[@(DisplaySort[i] ? "-" : "+")]  @(schoolYear - i) / @(schoolYear - i + 1) Flex (@fx.Count)</button>
+                                                                    <br />
+                                                                    if (DisplaySort[myI])
+                                                                    {
+                                                                        <div class="row mb-1">
+                                                                            <div class="col" style="text-align: center;">
+                                                                                <h3>Approved Flex Hours</h3>
+                                                                            </div>
+                                                                        </div>
+                                                                        <div class="row mb-1">
+                                                                            <div class="col">
+                                                                                <table class="table">
+                                                                                    <tr>
+                                                                                        <th style="text-align:center;">
+                                                                                            Flex Hours
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            Flex Absence Hours
+                                                                                        </th>
+                                                                                        <th style="text-align:center;">
+                                                                                            Flex Hours Available
+                                                                                        </th>
+                                                                                    </tr>
+                                                                                    <tr>
+                                                                                        <td style="text-align:center;">
+                                                                                            @flexHrs
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                            @flexAbsHrs
+                                                                                        </td>
+                                                                                        <td style="text-align:center;">
+                                                                                            @FlexAvail
+                                                                                        </td>
+                                                                                    </tr>
+                                                                                </table>
+                                                                            </div>
+                                                                        </div>
+                                                                        <br/>
+
+                                                                        <table class="table table-sm">
+                                                                            <thead>
+                                                                                <tr class="headerfixed">
+                                                                                    <th class="">ID</th>
+                                                                                    <th class="">Flex Hours</th>
+                                                                                    <th class="">Date</th>
+                                                                                    <th class="">Description</th>
+                                                                                    <th class="">Status</th>
+                                                                                </tr>
+                                                                            </thead>
+                                                                            <tbody>
+                                                                                @foreach (var f in fx)
+                                                                                {
+                                                                                    string rowColour = "";
+                                                                                    if (f.Status.Contains("Approved"))
+                                                                                    {
+                                                                                        rowColour = "goodRow";
+                                                                                    }
+                                                                                    if (f.Status.Contains("Approval") || f.Status.Contains("approval"))
+                                                                                    {
+                                                                                        rowColour = "midRow";
+                                                                                    }
+                                                                                    if (f.Status.Contains("Cancel") || f.Status == "Modified" || f.Status == "Denied")
+                                                                                    {
+                                                                                        rowColour = "badRow";
+                                                                                    }
+                                                                                    <tr>
+                                                                                        <td>@f.FXID</td>
+                                                                                        <td>@f.FlexHours</td>
+                                                                                        <td>@f.CreateDate.ToString("yyyy-MM-dd")</td>
+                                                                                        <td>@((MarkupString)Regex.Replace(HttpUtility.HtmlEncode(f.Description), "\n", "<br />"))</td>
+                                                                                        <td><span class="p-2 mt-2 badge @rowColour">@f.Status</span></td>
+                                                                                    </tr>
+                                                                                }
+                                                                            </tbody>
+                                                                        </table>
+                                                                    }
+                                                                }
+                                                                i++;
+                                                            }
+                                                        }
+                                                    </div>
+                                                </div>
+                                             </div>
+                                        </td>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    }
+
+
+                </div>
+            </div>
+        }
+
+        <style>
+            .tooltip-text {
+                visibility: hidden;
+                position: absolute;
+                z-index: 1;
+                width: 250px;
+                color: white;
+                background-color: #192733;
+                padding: 5px;
+            }
+
+            .hover-text:hover .tooltip-text {
+                visibility: visible;
+            }
+
+            .hover-text .tooltip-text::after {
+                content: "";
+                position: absolute;
+                top: 100%;
+                left: 50%;
+                margin-left: -5px;
+                border-width: 5px;
+                border-style: solid;
+                border-color: #192733 transparent transparent transparent;
+            }
+
+            .top {
+                top: -40px;
+                left: -55%;
+            }
+
+            .bottom {
+                top: 25px;
+                left: -50%;
+            }
+
+            .left {
+                top: -8px;
+                right: 120%;
+            }
+
+            .right {
+                top: -8px;
+                left: 120%;
+            }
+
+            .hover-text {
+                position: relative;
+                display: inline-block;
+                text-align: center;
+            }
+
+            .goodRow {
+                background-color: #a5d6a7 !important;
+                color: black;
+            }
+
+            .midRow {
+                background-color: #fff59d !important;
+                color: black;
+            }
+
+            .badRow {
+                background-color: #ef9a9a !important;
+                color: black;
+            }
+        </style>
+
+
+        @code {
+            bool authSet = true;
+
+        User user;
+        Flex mySub = new Flex();
+        bool finishedInit = false;
+        List<Flex> myFx = new List<Flex>();
+        List<Absence> myFxAbs = new List<Absence>();
+
+        float FXAvail = 0;
+
+        DateTime SortingSeedDate = new DateTime(2021, 9, 1);//Sept 1, 2021
+        DateTime CurrentDate = DateTime.Now;
+        int schoolYear;
+        List<bool> DisplaySort = new List<bool>();
+        List<List<Flex>> SortedFx = new List<List<Flex>>();
+
+        bool DateOverlap = false;
+
+        public class FlexEntry
+        {
+            public float hours;
+            public DateTime entryDate;
+            public FlexEntry()
+            {
+                hours = 0;
+                entryDate = DateTime.Now;
+            }
+        }
+        List<FlexEntry> myEntries = new List<FlexEntry>();
+
+        protected override async Task OnInitializedAsync()
+        {
+
+            try
+            {
+                user = await GraphServiceClient.Me.Request().Select(e => new
+                {
+                    e.JobTitle,
+                    e.UserPrincipalName,
+                    e.Mail,
+                    e.GivenName,
+                    e.DisplayName,
+                    e.Surname,
+                    e.MobilePhone,
+                    e.Id,
+                    e.EmployeeId
+                }).GetAsync();
+
+                mySub.EmployeeID = user.EmployeeId;
+                mySub.EmployeeMail = user.Mail;
+                mySub.EmpName = user.DisplayName;
+                mySub.CreateDate = DateTime.Now;
+                mySub.Description = "";
+                mySub.FlexHours = 0;
+                mySub.Status = "Requires Approval";
+
+            }
+            catch (Exception ex)
+            {
+                ConsentHandler.HandleException(ex);
+            }
+
+
+            myFx = (await sqlSer.GetEmpFlex(user.EmployeeId)).ToList();
+            myFxAbs = (await sqlSer.GetFlexAbs(user.EmployeeId)).ToList();
+
+            myFx = myFx.OrderByDescending(o => o.CreateDate).ToList();
+            //Sort My Flex for Display
+            bool myloop = true;
+            DateTime rangeStart = SortingSeedDate;
+            if (myFx == null || myFx.Count == 0)
+            {
+                myloop = false;
+            }
+            while (myloop)
+            {
+                List<Flex> filterFx = new List<Flex>();
+
+                foreach (Flex fx in myFx)
+                {
+                    if (fx.CreateDate >= rangeStart && fx.CreateDate < rangeStart.AddYears(1))
+                    {
+                        filterFx.Add(fx);
+                    }
+                }
+
+                DisplaySort.Add(false);
+                SortedFx.Add(filterFx);
+                //Increment Range Start and Check if it is greater than current date for exit condition
+                rangeStart = rangeStart.AddYears(1);
+                if (rangeStart > CurrentDate && myFx[0].CreateDate < rangeStart)
+                {
+                    schoolYear = rangeStart.Year - 1;
+                    myloop = false;
+                }
+            }
+            if (myFx != null && myFx.Count != 0)
+            {
+                DisplaySort[0] = true;
+                SortedFx.Reverse();//Make the most recent Year sorted to the top.
+            }
+
+            finishedInit = true;
+        }
+
+        private void TogDisSort(int i)
+        {
+            if (DisplaySort != null && DisplaySort.Count > i)
+            {
+                bool tempb = DisplaySort[i];
+                DisplaySort = DisplaySort.Select(c => { c = false; return c; }).ToList();
+                DisplaySort[i] = !tempb;
+            }
+        }
+
+        private async void OnSubmit()
+        {
+
+            //Check current submission has Flex hours greater than 0 and that the submission doesn't result in a bank higher than 35.
+            if ((myEntries == null || myEntries.Count == 0) || (myEntries != null && myEntries.Count != 0 && myEntries.Where(item=>item.hours <= 0).ToList().Count > 0) || (myEntries != null && myEntries.Count != 0 && (FXAvail + myEntries.Sum(e => e.hours) > 35)))
+            {
+                //Display a red text on the form
+            }
+            else
+            {
+                //Calculate Flex Hours based on entries.
+                mySub.Description = "";
+                foreach(FlexEntry f in myEntries)
+                {
+                    mySub.Description += f.entryDate.ToString("yyyy-MM-dd") + " Hours: " + f.hours + "\n";
+                }
+                mySub.FlexHours = myEntries.Sum(e => e.hours);
+
+                mySub.FXID = sqlSer.CreateFlex(mySub);
+                await sendMail(mySub.EmpName + " Flex Submission: " + mySub.FXID, "ictadminteam_rg@bwdsb.on.ca", mySub.EmployeeMail, mySub);
+            }
+            this.StateHasChanged();
+            _navigationManager.NavigateTo("Flex", true);
+        }
+
+        public async Task sendMail(string subject, string email, string cc, Flex fx)
+        {
+            
+            string body = @"<div>
+        <h1>" + fx.EmpName + @" Flex Information</h1>
+        <div> Employee Name: " + fx.EmpName + @"</div>
+        <div> Flex Creation Date: " + fx.CreateDate.ToString("yyyy-MMM-dd") + @"</div>
+        <div> Flex Hours: " + fx.FlexHours + @"</div>
+        <div> Status: " + fx.Status + @"</div>
+        <br/>
+        <div> Flex Description:<br />" + (MarkupString)Regex.Replace(HttpUtility.HtmlEncode(fx.Description), "\n", "<br />") + @"</div>
+        </div>";
+            if (!_navigationManager.Uri.Contains("localhost") && !_navigationManager.Uri.Contains("sbx"))
+            {
+                mailSer.SendEmailAsync(email, cc, subject, body);
+            }
+            if (_navigationManager.Uri.Contains("localhost"))
+            {
+                mailSer.SendEmailAsync(user.Mail, user.Mail, subject, body);
+            }
+            this.StateHasChanged();
+            _navigationManager.NavigateTo("Flex", true);
+        }
+
+        public void AddEntry()
+        {
+            FlexEntry newEntry = new FlexEntry();
+            myEntries.Add(newEntry);
+            DateOverlap = checkDates();
+            this.StateHasChanged();
+        }
+
+        public void RemoveEntry(int i)
+        {
+            myEntries.RemoveAt(i);
+            DateOverlap = checkDates();
+            this.StateHasChanged();
+        }
+
+        public void UpdateFlexHours()
+        {
+            float temp = 0;
+            foreach(FlexEntry fe in myEntries)
+            {
+                temp += fe.hours;
+            }
+            mySub.FlexHours = temp;
+            this.StateHasChanged();
+        }
+
+        public bool checkDates()
+        {
+            if(myEntries!= null && myEntries.Count > 0)
+            {
+                bool dupInE = myEntries.GroupBy(e => (e.entryDate.ToString("yyyy/MM/dd"))).Where(g => g.Count() > 1).ToList().Count() > 0;
+                if (dupInE)
+                {
+                    return true;
+                }
+                if (myFx != null || myFx.Count != 0)
+                {
+
+                    foreach(FlexEntry entry in myEntries)
+                    {
+                        bool eInFX = myFx.Where(e => !e.Status.Contains("Denied")).Where(w => w.Description.Contains(entry.entryDate.ToString("yyyy-MM-dd"))).ToList().Count() > 0;
+                        if (eInFX)
+                        {
+                            return true;
+                        }
+                    }
+                    
+                }
+            }
+            return false;
+        }
+
+        public void changeDate(ChangeEventArgs args, int i)
+        {
+            myEntries[i].entryDate = DateTime.Parse(args.Value.ToString());
+            DateOverlap = checkDates();
+            this.StateHasChanged();
+        }
+
+        }
+    </Authorized>
+</AuthorizeView>

@@ -1,0 +1,356 @@
+﻿@* Lets authorized users search absence records using employee, date, and absence-code filters. *@
+@page "/abssmartfind"
+@attribute [Authorize(Roles = "SmartFindUser, ICTAdmin")]
+
+@using Microsoft.Identity.Web
+@using Microsoft.Graph
+@using System.Xml
+@using AbsenceReportingTool.Data.Models
+@using Azure.Identity;
+@using System.Globalization
+
+@inject AbsenceReportingTool.Data.AccessService.SQLService sqlSer
+@inject AbsenceReportingTool.Data.AccessService.IMailService mailSer
+@inject Microsoft.Graph.GraphServiceClient GraphServiceClient
+@inject MicrosoftIdentityConsentAndConditionalAccessHandler ConsentHandler
+@inject Microsoft.Extensions.Configuration.IConfiguration config
+@inject NavigationManager _navigationManager
+
+<AuthorizeView Roles="@($"{"ICTAdmin"}, {"SmartFindUser"}")" Context="top">
+    <Authorized>
+        @if (user == null)
+        {
+            <p><em>Loading...</em></p>
+        }
+        else
+        {
+            <h1>@user.DisplayName (@user.EmployeeId)</h1>
+            @if (user.JobTitle == "Programmer Specialist")
+            {
+                <InputSelect id="mobileID" class="form-select form-control " style="max-width:300px;" Value="@fakeDep" ValueExpression="@( () => fakeDep )" ValueChanged="@( (string value) => FakeDepartment(value) )">
+                    @if (fakeDep == null)
+                    {
+                        <option value="null">"Fake Department..."</option>
+                    }
+                    @foreach (var d in allDeps)
+                    {
+                        <option value="@d.DName$$@d.DGID">@d.DName</option>
+                    }
+                </InputSelect>
+            }
+            <table>
+                <tr>
+                    <td>
+                        <label style="width: 40px;">Start:</label><InputDate @bind-Value="startD"></InputDate><br />
+                        <label style="width: 40px;">End: </label><InputDate @bind-Value="endD"></InputDate><br />
+                    </td>
+                    <td>
+                        <label style="width: 125px;">Employee Name: </label><input type="text" @bind="empName" @bind:event="oninput"></input><br />
+                        <label style="width: 125px;">Absence Code: </label><input type="text" @bind="sAbsCode" @bind:event="oninput"></input>
+                    </td>
+                </tr>
+            </table>
+            <br />
+
+            <style>
+                .partCell {
+                    background-color: #80deea !important;
+                }
+                .goodRow td{
+                    background-color: #a5d6a7;
+                }
+                .midRow td{
+                    background-color: #fff59d;
+                }
+                .badRow td{
+                    background-color: #ef9a9a;
+                }
+            </style>
+
+            <table>
+                <thead>
+                <td>Absence ID</td>
+                <td>Employee ID</td>
+                <td>Employee Name</td>
+                @if (myDep.DName.Contains("Plant"))
+                {
+                    <td>Employee Location</td>
+                }
+                <td>Absence Code</td>
+                <td>
+                    Absence Reason
+                </td>
+                <td>
+                    Partial Type
+                </td>
+                <td>
+                    Start Date
+                </td>
+                <td>
+                    End Date
+                </td>
+                <td>
+                    Shift Start
+                </td>
+                <td>
+                    Abs Start Time
+                </td>
+                <td>
+                    Abs End Time
+                </td>
+                <td>
+                    Status
+                </td>
+                <td>
+                    Notes
+                </td>
+                <td>
+                    Add SF V #
+                </td>
+                </thead>
+        
+                @foreach(var ab in allAbs)
+                {
+                    if((myDep.DName == ab.Department || (myDep.DName.Contains("Plant") && ab.Department.Contains("Plant"))) && !ab.AbsCode.Contains("FLEX"))
+                    {
+                        if (((ab.startD.Date >= startD.Date && ab.startD.Date <= endD.Date) || (ab.endD.Date >= startD.Date && ab.endD.Date <= endD.Date) || (ab.pDate.Date >= startD.Date && ab.pDate.Date <= endD.Date)) || (ab.startD.Date < startD.Date && ab.endD.Date > endD.Date))
+                        {
+                            //if (ab.Status == "Submited" || ab.Status == "Approved")
+                            if ((empName == "" || ab.EmpName.ToLower().Contains(empName.ToLower())) && (sAbsCode == "" || ab.AbsCode.ToLower().Contains(sAbsCode.ToLower())))
+                            {
+                                string rowColour = "";
+                                string partColour = "";
+
+                                if (ab.Status == "Submitted" || ab.Status.Contains("Approved"))
+                                {
+                                    rowColour = "goodRow";
+                                }
+                                if (ab.Status.Contains("Approval") || ab.Status.Contains("approval"))
+                                {
+                                    rowColour = "midRow";
+                                }
+                                if (ab.Status.Contains("Cancel") || ab.Status == "Modified" || ab.Status == "Denied")
+                                {
+                                    rowColour = "badRow";
+                                }
+                                if (ab.partTypeV != "No")
+                                {
+                                    partColour = "partCell";
+                                }
+
+                                <tr class="@rowColour">
+                                    <td>@ab.AbsenceID</td>
+                                    <td>@ab.EmployeeID</td>
+                                    <td>@ab.EmpName</td>
+                                    @if (myDep.DName.Contains("Plant") && ab.Department.Contains("Plant"))
+                                    {
+                                        <td>@ab.EmployeeLoc</td>
+                                    }
+                                    <td>@ab.AbsCode</td>
+                                    <td style="width: 200px;">@ab.Reason</td>
+                                    <td class="@partColour">@ab.partTypeV</td>
+                                    @if (true)
+                                    {
+                                        <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@DisplayTime(ab.shiftStart)</td>
+                                        <td>@DisplayTime(ab.arrivalT)</td>
+                                        <td>@DisplayTime(ab.departT)</td>
+                                    }
+                                    else
+                                    {
+                                        <td></td>
+                                        <td>@ab.startD.ToString("dd/MMM/yyyy")</td>
+                                        <td>@ab.endD.ToString("dd/MMM/yyyy")</td>
+                                        <td></td>
+                                        <td></td>
+                                        <td></td>
+                                    }
+                                    <td>@ab.Status</td>
+                                    <td>@ab.aNotes</td>
+                                    <td><InputText placeholder="@(string.IsNullOrEmpty(ab.smartID) ? "SF Verification" : ab.smartID)" @bind-Value="ab.smartID"></InputText><button @onclick=@(() => addSF(ab.AbsenceID, ab.smartID))>Submit</button></td>
+                                </tr>
+                            }
+                        }
+                    }
+                }
+                
+            </table>
+
+            <style>
+                table, th, td {
+                    border: 1px solid black;
+                    border-collapse: collapse;
+                    background-color: white;
+                }
+            </style>
+        }
+
+        @code {
+        string empName = "";
+        string sAbsCode = "";
+
+        User user;
+        UserDepartment myDep;
+        List<UserDepartment> allDeps;
+        List<string> depGroups;
+        string fakeDep;
+
+        List<Absence> allAbs = new List<Absence>();
+        DateTime startD;
+        DateTime endD;
+
+        string SFNum;
+
+        protected override async Task OnInitializedAsync()
+        {
+            try
+            {
+                user = await GraphServiceClient.Me.Request().Select(e => new
+                {
+                    e.Department,
+                    e.OfficeLocation,
+                    e.JobTitle,
+                    e.UserPrincipalName,
+                    e.Mail,
+                    e.GivenName,
+                    e.DisplayName,
+                    e.Surname,
+                    e.MobilePhone,
+                    e.Id,
+                    e.EmployeeId
+                }).GetAsync();
+
+                List<string> PlantAdmin;
+                allDeps = (await sqlSer.GetDeps()).ToList();
+
+                depGroups = new List<string>();
+                foreach (UserDepartment d in allDeps)
+                {
+                    if (d.DNoG != 1)
+                    {
+                        depGroups.Add(d.DGID);
+                    }
+                    else
+                    {
+                        PlantAdmin = d.DGID.Split("$$").ToList();
+                        if (PlantAdmin.Contains(user.JobTitle))
+                        {
+                            myDep = d;
+                        }
+                    }
+                }
+
+                if (myDep == null)
+                {
+                    var resultG = await (GraphServiceClient.Me.CheckMemberGroups(depGroups).Request().PostAsync());
+                    string myGroupID = resultG.CurrentPage[0];
+
+                    foreach (UserDepartment n in allDeps)
+                    {
+                        if (n.DGID == myGroupID)
+                        {
+                            myDep = n;
+                        }
+                    }
+                }
+
+                var credentials = new ClientSecretCredential(
+                config["AzureAD:TenantId"],
+                config["AzureAD:ClientId"],
+                config["AzureAD:ClientSecret"],
+                new TokenCredentialOptions { AuthorityHost = AzureAuthorityHosts.AzurePublicCloud });
+
+                GraphServiceClient GSC = new GraphServiceClient(credentials);
+
+            }
+            catch (Exception ex)
+            {
+                ConsentHandler.HandleException(ex);
+            }
+            calcLastPay();
+            allAbs = (await sqlSer.GetAllAbsence()).ToList();
+        }
+
+        public async void addSF(string AbsID, string sfVal)
+        {
+            if (SFNum != null && SFNum != "")
+            {
+                await sqlSer.updateAbsence("SFID", sfVal, AbsID);
+            }
+            else
+            {
+                await sqlSer.updateAbsence("SFID", sfVal, AbsID);
+            }
+            //this.StateHasChanged();
+            //_navigationManager.NavigateTo("abssmartfind", true);
+        }
+
+        string SupMail = "";
+        public async Task sendMail(string body, string subject, string email)
+        {
+            SupMail = "sweemic@bwdsb.on.ca";
+            if (!_navigationManager.Uri.Contains("localhost") && !_navigationManager.Uri.Contains("sbx"))
+            {
+                mailSer.SendEmailAsync(email, user.Mail, subject, body); //awaiting causes a hangup
+            }
+        }
+
+        public async void cancelAbs(string absID, string res, string empMail)
+        {
+            string body = @"<div>
+        <h1>Absence Canceled</h1>
+        <div>Absence ID: " + absID + @"</div>
+        <div>Cancel Reason: " + res + @"</div>
+
+        </div>";
+            await sqlSer.updateAbsence("Status", "Canceled", absID);
+            await sqlSer.updateAbsence("CancelDate", DateTime.Now.ToString(), absID);
+            await sqlSer.updateAbsence("CancelReason", res, absID);
+            //email employee
+            await sendMail(body, "ART Absence Canceled: " + absID, empMail);
+            await Task.Delay(2000);
+            this.StateHasChanged();
+            _navigationManager.NavigateTo("abssmartfind", true);
+        }
+
+        public void FakeDepartment(string s)
+        {
+            fakeDep = s;
+            myDep.DName = fakeDep.Split("$$")[0];
+            myDep.DGID = fakeDep.Split("$$")[1];
+        }
+
+        DateTime LastPayDay;
+        DateTime RefDate = new DateTime(2023, 4, 29);//Reference pay date
+        DateTime todayRef;
+
+        public void calcLastPay()
+        {
+            todayRef = DateTime.Now;
+            int daysSinceRef = (int)(todayRef - RefDate).TotalDays;
+            int daysSincePay = daysSinceRef % 14;
+            LastPayDay = todayRef.Date.AddDays(-1 * daysSincePay);
+            startD = LastPayDay;
+            endD = startD.Date.AddDays(14);
+        }
+
+            private static string DisplayTime(string? myTime)
+            {
+                if (string.IsNullOrWhiteSpace(myTime))
+                {
+                    return myTime ?? string.Empty;
+                }
+
+                return TimeOnly.TryParse(
+                myTime,
+                CultureInfo.CurrentCulture,
+                DateTimeStyles.AllowWhiteSpaces,
+                out var parsedTime)
+                ? parsedTime.ToString("hh:mm tt", CultureInfo.CurrentCulture)
+                : myTime;
+            }
+
+        }
+    </Authorized>
+</AuthorizeView>
